@@ -183,6 +183,14 @@ export interface QueryState {
   request: Required<QueryInput>;
 }
 
+/** Why a pending query waits (step 5.12, ADR 0045). `queued` false: its task was lost (Run
+ * again); "unknown" and nulls when the API can't read Redis. */
+export interface QueryWait {
+  worker: "running" | "not_running" | "unknown";
+  ahead: number | null;
+  queued: boolean | null;
+}
+
 /** Query history, newest first (step 4.6). */
 export interface QueryList {
   items: QueryState[];

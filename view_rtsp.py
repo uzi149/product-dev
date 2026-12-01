@@ -1,7 +1,7 @@
 """Watch live camera streams (RTSP) in the browser or in a window.
 
     python view_rtsp.py --ip 192.168.1.108 --user viewer --channels 1-4          # browser grid
-    python view_rtsp.py --ip 192.168.1.108 --user viewer --channels 1 --window   # ffplay window
+    python view_rtsp.py --ip 192.168.10.11 --user sentinal --channels 1 --window   # ffplay window
     python view_rtsp.py --url "rtsp://user:pass@192.168.1.20:554/stream1"        # any RTSP camera
 
 The password is asked for at a prompt, or read from the RTSP_PASSWORD environment variable

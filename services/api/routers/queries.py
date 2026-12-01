@@ -24,7 +24,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from services.api.deps import get_marks_queue, get_query_events, get_query_queue, get_session
+from services.api.deps import (
+    get_marks_queue,
+    get_query_events,
+    get_query_queue,
+    get_redis,
+    get_session,
+)
 from services.marks.state import marks_state, request_result_marks
 from services.query_engine.filters import CameraRef, apply_explicit, parse_query
 from services.query_engine.progress import QueryEvents
@@ -38,6 +44,8 @@ from shared.database.models import (
     QuerySession,
     QueryStatus,
 )
+from shared.jobs.celery_app import QUERY_QUEUE, RUN_QUERY
+from shared.jobs.heartbeat import queue_wait
 from shared.schemas.marks import MarksState
 from shared.schemas.query import (
     EvidenceItem,
@@ -46,6 +54,7 @@ from shared.schemas.query import (
     QueryCreate,
     QueryList,
     QueryState,
+    QueryWait,
     UnderstoodItem,
 )
 
@@ -274,6 +283,19 @@ def delete_query(
 @router.get("/{query_id}", response_model=QueryState)
 def get_query(query_id: UUID, session: Session = Depends(get_session)) -> QueryState:
     return query_state(session, _get_query(session, query_id))
+
+
+@router.get("/{query_id}/wait", response_model=QueryWait)
+def get_wait(
+    query_id: UUID, session: Session = Depends(get_session), client=Depends(get_redis)
+) -> QueryWait:
+    """Why a pending query waits (ADR 0045): whether a query worker keeps its heartbeat and how
+    many tasks are in front of it. A query a worker has taken waits for nothing."""
+    query = _get_query(session, query_id)
+    if query.status != QueryStatus.PENDING:
+        return QueryWait(worker="running", ahead=0, queued=True)
+    wait = queue_wait(client, QUERY_QUEUE, RUN_QUERY, str(query_id))
+    return QueryWait(worker=wait.worker, ahead=wait.ahead, queued=wait.queued)
 
 
 @router.get("/{query_id}/results", response_model=list[EvidenceItem])

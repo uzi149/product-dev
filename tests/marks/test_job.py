@@ -69,6 +69,51 @@ def test_an_events_evidence_is_marked(session, engine, event, tools):
     assert "person, bag" in vlm.calls[0]["prompt"]
 
 
+def test_copies_queued_by_earlier_extensions_dont_mark_again(session, engine, event, tools):
+    """Every extension queues a marking; once the latest version is marked, the copies queued
+    before it return without asking the VLM (ADR 0044)."""
+    first = request_event_marks(session, event, API)
+    session.commit()
+    copy = request_event_marks(session, event, API)  # a second extension's request
+    session.commit()
+    assert copy == first
+    mark(engine, first, tools(FakeVLM([grounder([WALKER])])))
+    assert row_of(session, event).status == "done"
+
+    vlm = FakeVLM([grounder([WALKER])])
+    mark(engine, copy, tools(vlm))
+    assert vlm.calls == []
+    assert row_of(session, event).status == "done"
+
+
+def test_an_event_extended_after_its_marks_is_marked_again(session, engine, event, tools):
+    marks_id = request_event_marks(session, event, API)
+    session.commit()
+    mark(engine, marks_id, tools(FakeVLM([grounder([WALKER])])))
+
+    changed = session.get(Event, event.id)
+    changed.updated_at = event.updated_at + timedelta(seconds=30)
+    request_event_marks(session, changed, API)
+    session.commit()
+    vlm = FakeVLM([grounder([WALKER])])
+    mark(engine, marks_id, tools(vlm))
+    assert vlm.calls
+    row = row_of(session, event)
+    assert row.status == "done" and row.evidence_updated_at == changed.updated_at
+
+
+def test_failed_marks_of_the_same_version_are_tried_again(session, engine, event, tools):
+    marks_id = request_event_marks(session, event, API)
+    session.commit()
+    mark(engine, marks_id, tools(FakeVLM([grounder([WALKER])])))
+    row = row_of(session, event)
+    row.status = "failed"  # e.g. a later run hit a VLM refusal
+    session.commit()
+    vlm = FakeVLM([grounder([WALKER])])
+    mark(engine, marks_id, tools(vlm))
+    assert vlm.calls and row_of(session, event).status == "done"
+
+
 def test_with_the_local_model_nothing_is_queued(session, event):
     assert request_event_marks(session, event, LOCAL) is None
     session.commit()
