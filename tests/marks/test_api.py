@@ -82,6 +82,23 @@ def test_new_marks_on_the_way_are_shown_as_updating(client, add_event, evidence,
 
 def test_marks_of_an_unknown_event_are_404(client):
     assert client.get(f"/events/{uuid4()}/marks").status_code == 404
+    assert client.post(f"/events/{uuid4()}/marks").status_code == 404
+
+
+def test_opening_an_event_asks_again_for_failed_marks(
+    client, add_event, evidence, add_marks, marking, backend
+):
+    backend("api")
+    event = add_event(evidence)
+    assert client.post(f"/events/{event.id}/marks").json()["status"] == "none"
+    row = add_marks(event_id=event.id, status="failed", reason="HTTP 402", tracks_json=[TRACK],
+                    pick_status="done")  # fmt: skip
+    state = client.post(f"/events/{event.id}/marks").json()
+    assert state["status"] == "pending" and state["updating"]  # the earlier boxes stay shown
+    assert marking == [row.id]
+    # Asked again while it runs or once done: nothing more is queued.
+    assert client.post(f"/events/{event.id}/marks").json()["status"] == "pending"
+    assert marking == [row.id]
 
 
 def test_the_marked_export_waits_for_the_marks(client, exports, add_event, evidence, add_marks):

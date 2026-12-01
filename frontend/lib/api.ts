@@ -178,6 +178,8 @@ export const api = {
   exportState: (id: string, marks = false) =>
     request<ExportState>(`/events/${id}/export${marks ? "?marks=true" : ""}`),
   eventMarks: (id: string) => request<MarksState>(`/events/${id}/marks`),
+  /** Opening an event asks again for marks that failed (VLM out of quota); otherwise nothing. */
+  retryEventMarks: (id: string) => request<MarksState>(`/events/${id}/marks`, { method: "POST" }),
   /** Marks a result the operator opened (step 5.7); asking again changes nothing. */
   markResult: (queryId: string, resultId: string) =>
     request<MarksState>(`/queries/${queryId}/results/${resultId}/marks`, { method: "POST" }),
