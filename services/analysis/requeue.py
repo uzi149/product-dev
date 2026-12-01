@@ -10,7 +10,7 @@
 Stuck: `processing` with no progress for ANALYSIS_STUCK_MINUTES (its worker stopped). The Retry
 buttons of the Cameras page do the same (services/analysis/retry.py). It works even when
 ANALYSIS_ENABLED is false. A worker on the analysis queue does the work:
-    celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis
+    celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis -n analysis@%h
 """
 
 import argparse

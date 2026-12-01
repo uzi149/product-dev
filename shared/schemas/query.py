@@ -103,6 +103,17 @@ class QueryState(BaseModel):
     request: QueryCreate
 
 
+class QueryWait(BaseModel):
+    """Why a pending query waits (step 5.12, ADR 0045). worker: whether a query worker keeps its
+    heartbeat; ahead: tasks in front of the query on the query worker; queued: its task is in the
+    queue or held by a worker (False: lost, Run again). "unknown" and None when Redis can't be
+    read."""
+
+    worker: Literal["running", "not_running", "unknown"]
+    ahead: int | None
+    queued: bool | None
+
+
 class QueryList(BaseModel):
     """Query history (step 4.6), newest first."""
 

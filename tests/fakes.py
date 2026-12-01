@@ -98,6 +98,8 @@ class FakeRedis:
     def __init__(self):
         self.data: dict[str, bytes] = {}
         self.ttl: dict[str, int | None] = {}
+        self.lists: dict[str, list[bytes]] = {}  # newest first, as LPUSH leaves them
+        self.hashes: dict[str, dict[str, bytes]] = {}
         self.down = False  # True: every command raises, as when Redis can't be reached
 
     def _check(self):
@@ -127,6 +129,27 @@ class FakeRedis:
     def delete(self, *keys):
         self._check()
         return sum(self.data.pop(k, None) is not None for k in keys)
+
+    def lpush(self, key, *values):
+        self._check()
+        items = self.lists.setdefault(key, [])
+        for value in values:
+            items.insert(0, value.encode() if isinstance(value, str) else value)
+        return len(items)
+
+    def lrange(self, key, start, end):
+        self._check()
+        items = self.lists.get(key, [])
+        return items[start:] if end == -1 else items[start : end + 1]
+
+    def hset(self, key, field, value):
+        self._check()
+        self.hashes.setdefault(key, {})[field] = value.encode() if isinstance(value, str) else value
+        return 1
+
+    def hvals(self, key):
+        self._check()
+        return list(self.hashes.get(key, {}).values())
 
     def eval(self, script, numkeys, key, token, *args):
         """The heartbeat's compare-and-expire / compare-and-delete scripts."""

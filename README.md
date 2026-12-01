@@ -94,12 +94,16 @@ Start Docker, then one terminal per process, each with the venv activated
 ```bash
 docker compose up -d                                                     # if not running
 
-uvicorn services.api.main:app --reload --host 127.0.0.1 --port 8000      # 1. API on :8000
-celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis  # 2. uploads + analysis
-celery -A shared.jobs.celery_app worker --pool=solo -Q query -n query@%h  # 3. queries, trigger rules
-python -m services.ingestion                                             # 4. live RTSP cameras (optional)
-cd frontend; npm run dev                                                 # 5. UI on :3000
+uvicorn services.api.main:app --reload --host 127.0.0.1 --port 8000                      # 1. API on :8000
+celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis -n analysis@%h  # 2. uploads + analysis
+celery -A shared.jobs.celery_app worker --pool=solo -Q query -n query@%h                # 3. queries, trigger rules
+celery -A shared.jobs.celery_app worker --pool=solo -Q marks -n marks@%h                # 4. evidence marks
+python -m services.ingestion                                                             # 5. live RTSP cameras (optional)
+cd frontend; npm run dev                                                                 # 6. UI on :3000
 ```
+
+`-n` gives each worker its own name, so `celery -A shared.jobs.celery_app inspect ping` lists
+all of them (without it they all answer as `celery@<host>`).
 
 Open **http://localhost:3000**. The API docs are at http://127.0.0.1:8000/docs.
 
@@ -115,7 +119,7 @@ Open **http://localhost:3000**. The API docs are at http://127.0.0.1:8000/docs.
    `python -m services.query_engine.search "a person walks to the door"`.
 
 3. For live cameras without real hardware, start the two simulated RTSP cameras
-   (see [Simulated cameras](#simulated-cameras)), keep process 3 running, and add
+   (see [Simulated cameras](#simulated-cameras)), keep process 5 running, and add
    `rtsp://127.0.0.1:8554/cam-01` as an RTSP camera. It appears on **Live cameras**.
 
 ### Stop
@@ -250,6 +254,9 @@ uvicorn services.api.main:app --reload     # http://127.0.0.1:8000  (docs at /do
   or times are left. The worker searches (4.2), merges the evidence (4.3) and, with an API VLM,
   has the best 5 results checked by the VLM (`QUERY_VERIFY_TOP`): verified at confidence ≥ 0.6,
   otherwise rejected; with the local model there is no verification (ADR 0029).
+- `GET /queries/{id}/wait`: why a pending query waits (step 5.12, ADR 0045):
+  `{worker: running | not_running | unknown, ahead, queued}`, from the query worker's heartbeat
+  and the `query` queue in Redis (`unknown` and nulls when Redis can't be read).
 - `GET /queries/{id}`: status, stage (`searching`, `candidates`, `verifying`, `done`) and counts;
   `GET /queries/{id}/results`: the merged results, best first, each with its playback manifest
   (video parts and gaps), verification and reason; rejected ones only with
@@ -304,13 +311,13 @@ worker (ADR 0011), using Redis from the Docker stack as the queue. Needs FFmpeg 
 the API.
 
 ```bash
-celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis
+celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis -n analysis@%h
 ```
 
 `--pool=solo` is needed on Windows. Without a running worker, uploads stay `pending` and are
 processed as soon as one starts. A worker on `analysis` also loads the embedding models (about
 2 GB). To keep a long analysis backlog from holding up uploads, run two workers instead: one on
-`-Q default` and one on `-Q analysis`.
+`-Q default -n default@%h` and one on `-Q analysis -n analysis@%h`.
 
 Queries (step 4.4) run on their **own worker**, so a query never waits behind segments being
 analysed (ADR 0028):
@@ -322,6 +329,21 @@ celery -A shared.jobs.celery_app worker --pool=solo -Q query -n query@%h
 It loads the embedding models on its first query (about 40 s, 2 GB) and keeps them for every
 later one. It also compiles trigger rules (step 5.1, text only, seconds with OpenRouter).
 Without it, queries stay `pending` and new triggers stay "Compiling".
+
+Evidence marks (step 5.7) have their **own worker** too, so a busy live event never holds up a
+search (step 5.12, ADR 0044):
+
+```bash
+celery -A shared.jobs.celery_app worker --pool=solo -Q marks -n marks@%h
+```
+
+Without it, events and opened results show their marks as being made until it starts. With
+`MARKS_LOCAL_MODEL=true` it loads the local VLM as well.
+
+Every worker keeps a heartbeat in Redis (`worker:heartbeat:<queue>`, refreshed every 10 s,
+expires after 30 s; ADR 0045). When a query has waited 10 s, the Investigate page uses it with
+the queue to say why: the query worker isn't running, it is busy with N jobs in front of the
+query, or the query is no longer in the queue (Redis restarted or emptied: use **Run again**).
 
 Camera source URIs are encrypted with `FERNET_KEY` and never returned by the API. The key in
 `.env.example` is a **shared development key**: generate a private one
@@ -505,13 +527,14 @@ a label; **Marks on/off** hides them. When the VLM refuses (out of quota, HTTP 4
 fails with that reason, the earlier boxes stay, and opening the event tries again. The footage itself never
 changes; an event's export has a second choice, **With marks**, with the boxes drawn in.
 
-- Events are marked by the `query` worker after their alert (the alert never waits), and again
+- Events are marked by the `marks` worker after their alert (the alert never waits), and again
   when the event is extended; an Investigate result when it is opened. Marks arrive a few minutes
-  after the alert (one VLM call per keyframe).
+  after the alert (one VLM call per keyframe). Each extension queues a marking, but one queued
+  for a version of the event that is already marked returns at once (ADR 0044).
 - **Off with the local model** (`VLM_BACKEND=local`, or no key) unless `MARKS_LOCAL_MODEL=true`
   (step 5.8, ADR 0039); when off, the player says so. Switch it on where the model runs on a GPU
   (CUDA, or Apple MPS on a Mac): the keyframes are grounded one at a time, so an event's marks
-  take several minutes, and the `query` worker loads the model too (about 7.5 GB for the 3B
+  take several minutes, and the `marks` worker loads the model too (about 7.5 GB for the 3B
   model). Lower `MARKS_MAX_KEYFRAMES` or `MARKS_IMAGE_MAX_SIDE` to make it quicker. Restart the
   API and the workers after changing it; events and results already marked "off" stay so until
   the event is extended. With an API key the frames go to that server: test videos only, as for
