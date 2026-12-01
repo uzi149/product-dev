@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RotateCw } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
@@ -14,12 +14,15 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { readLastQuery, writeLastQuery } from "@/lib/last-query";
 import { splitResults } from "@/lib/queries";
-import type { EvidenceItem, QueryInput, QueryState, Understood } from "@/lib/types";
+import type { EvidenceItem, QueryInput, QueryState, QueryWait, Understood } from "@/lib/types";
 import { useResultMarks } from "@/lib/use-marks";
 import { QUERY_GONE, useQueryProgress } from "@/lib/use-query-progress";
 
-/** A query still pending after this long means no query worker is taking it. */
-const NO_WORKER_MS = 10_000;
+/** A query still pending after this long says why it waits (ADR 0045). */
+const WAIT_NOTICE_MS = 10_000;
+/** How often the wait is asked again while the query is pending. */
+const WAIT_POLL_MS = 3_000;
+const WORKER_COMMAND = "celery -A shared.jobs.celery_app worker --pool=solo -Q query -n query@%h";
 
 export default function InvestigatePage() {
   // useSearchParams needs a Suspense boundary when the page is pre-rendered.
@@ -82,7 +85,8 @@ function InvestigateView() {
   const { main, notVerified } = state ? splitResults(results, state) : { main: [], notVerified: [] };
   const selected = results.find((r) => r.id === selectedId) ?? main[0] ?? notVerified[0] ?? null;
 
-  // Ticks while the query waits, to say when no worker seems to be taking it.
+  // Ticks while the query waits; after a while the API says why: no worker, tasks in front of
+  // it, or its task was lost (ADR 0045).
   const [now, setNow] = useState(() => Date.now());
   const pending = state?.status === "pending";
   useEffect(() => {
@@ -90,7 +94,13 @@ function InvestigateView() {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, [pending]);
-  const noWorker = pending && now - new Date(state.created_at).getTime() > NO_WORKER_MS;
+  const waitedLong = pending && now - new Date(state.created_at).getTime() > WAIT_NOTICE_MS;
+  const { data: wait } = useQuery({
+    queryKey: ["query-wait", queryId],
+    queryFn: () => api.queryWait(queryId as string),
+    enabled: pending && Boolean(queryId),
+    refetchInterval: WAIT_POLL_MS,
+  });
 
   // The history shows each query's status: refresh it when the open one finishes.
   const status = state?.status;
@@ -166,12 +176,7 @@ function InvestigateView() {
               </div>
             </div>
             <ProgressStages state={state} />
-            {noWorker && (
-              <p role="alert" className="text-sm text-orange">
-                The query is waiting: the query worker isn&apos;t running. Start it with{" "}
-                <code className="font-mono">celery -A shared.jobs.celery_app worker --pool=solo -Q query</code>.
-              </p>
-            )}
+            {waitedLong && wait && <WaitNotice wait={wait} />}
             {state.status === "failed" && (
               <p role="alert" className="text-sm text-destructive">
                 The query failed: {state.error}
@@ -227,6 +232,40 @@ function InvestigateView() {
       </div>
     </>
   );
+}
+
+/** Why a query still waits (ADR 0045). Nothing while the worker is about to take it. */
+function WaitNotice({ wait }: { wait: QueryWait }) {
+  if (wait.worker === "not_running") {
+    return (
+      <p role="alert" className="text-sm text-orange">
+        The query is waiting: the query worker isn&apos;t running. Start it with{" "}
+        <code className="font-mono">{WORKER_COMMAND}</code>.
+      </p>
+    );
+  }
+  if (wait.worker === "unknown") {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Waiting for the query worker. Its state can&apos;t be read (is Redis running?).
+      </p>
+    );
+  }
+  if (wait.queued === false) {
+    return (
+      <p role="alert" className="text-sm text-orange">
+        The query is no longer in the queue (Redis may have been restarted or emptied). Use Run again.
+      </p>
+    );
+  }
+  if (wait.ahead) {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Waiting behind {wait.ahead} other {wait.ahead === 1 ? "job" : "jobs"} on the query worker.
+      </p>
+    );
+  }
+  return null;
 }
 
 /** The opened result in the player; opening it asks for its marks (step 5.7). */

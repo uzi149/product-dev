@@ -1,12 +1,16 @@
 """Celery app shared by the API (which queues tasks) and the workers (ADR 0011).
 
-Run a worker on Windows with:
+Run the workers on Windows with:
 
-    celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis
-    celery -A shared.jobs.celery_app worker --pool=solo -Q query      # queries, trigger rules
+    celery -A shared.jobs.celery_app worker --pool=solo -Q default,analysis -n analysis@%h
+    celery -A shared.jobs.celery_app worker --pool=solo -Q query -n query@%h  # queries, rules
+    celery -A shared.jobs.celery_app worker --pool=solo -Q marks -n marks@%h  # evidence marks
 
 A second worker on `-Q analysis` alone can run next to it, so a long analysis backlog never
-holds up an upload; queries have their own worker for the same reason.
+holds up an upload; queries have their own worker for the same reason, and evidence marks theirs
+so a busy live event never holds up a search (ADR 0044). `-n` gives each worker its own name;
+without it they all answer `celery inspect` as `celery@<host>`. Every worker keeps a heartbeat
+in Redis (`shared.jobs.heartbeat`, ADR 0045).
 
 The API queues tasks by name, so it never imports worker code.
 """
@@ -24,6 +28,7 @@ log = logging.getLogger(__name__)
 DEFAULT_QUEUE = "default"
 ANALYSIS_QUEUE = "analysis"
 QUERY_QUEUE = "query"
+MARKS_QUEUE = "marks"
 
 # Task names: the API sends these, the worker modules register them.
 INGEST_UPLOAD = "ingestion.ingest_upload"
@@ -47,6 +52,7 @@ celery_app = Celery(
         "services.events.export",
         "services.triggers.testing",
         "services.marks.job",
+        "shared.jobs.heartbeat",
     ],
 )
 celery_app.conf.update(
@@ -63,8 +69,9 @@ celery_app.conf.update(
         EXPORT_EVENT: {"queue": DEFAULT_QUEUE},
         # Search and verification, like a query (step 5.4).
         TEST_TRIGGER: {"queue": QUERY_QUEUE},
-        # VLM grounding of a clip (step 5.7): never in front of live analysis or an alert.
-        MARK_EVIDENCE: {"queue": QUERY_QUEUE},
+        # VLM grounding of a clip (step 5.7): its own worker, never in front of live analysis,
+        # an alert or a search (ADR 0044).
+        MARK_EVIDENCE: {"queue": MARKS_QUEUE},
     },
     task_serializer="json",
     accept_content=["json"],

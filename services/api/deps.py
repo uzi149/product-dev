@@ -53,7 +53,7 @@ def get_export_queue() -> Callable[[UUID], None]:
 
 
 def get_marks_queue() -> Callable[[UUID], None]:
-    """Queues the marking of a clip on the query worker (step 5.7); tests replace it."""
+    """Queues the marking of a clip on the marks worker (step 5.7, ADR 0044); tests replace it."""
     return jobs.queue_mark_evidence
 
 
@@ -63,7 +63,8 @@ def get_event_notices() -> EventNotices:
 
 
 def get_redis() -> redis.Redis:
-    """Live camera status (written by `python -m services.ingestion`); tests replace it."""
+    """Live camera status (written by `python -m services.ingestion`) and the worker heartbeats
+    and queues (ADR 0045); tests replace it."""
     return _get_redis()
 
 

@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How Sentinel Works</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+/* Same look as "Sentinel Model Calls.html": amber = VLM call, teal = local embedding, blue = storage */
+:root {
+  --bg: #f4f6f8; --surface: #ffffff; --fg: #1a2330; --muted: #5a6575; --line: #d3d9e1;
+  --ink: #1f3b5c; --vlm: #a85407; --vlm-bg: #fdf1e1; --emb: #0d7268; --emb-bg: #e1f3ef;
+  --sto: #2f5d9a; --sto-bg: #e6eef9; --code-bg: #eceff3;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10151c; --surface: #17202a; --fg: #e4e9ef; --muted: #9ba7b6; --line: #2b3643;
+    --ink: #a7c6ea; --vlm: #f0a650; --vlm-bg: #2b2013; --emb: #55c6b5; --emb-bg: #11302b;
+    --sto: #8fb4ea; --sto-bg: #172538; --code-bg: #1f2935; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 var(--font-body); }
+.page {
+  max-width: 1120px; margin: 0 auto; padding: 40px max(16px, env(safe-area-inset-right, 0px)) 64px max(16px, env(safe-area-inset-left, 0px));
+  display: grid; gap: 52px;
+}
+.prose { max-width: 70ch; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; color: var(--fg); }
+h1 { font-size: clamp(30px, 5vw, 42px); line-height: 1.1; font-weight: 600; }
+h2 { font-size: 26px; line-height: 1.2; font-weight: 600; }
+h3 { font-size: 19px; line-height: 1.25; font-weight: 600; }
+p { margin: 0; }
+section { display: grid; gap: 18px; min-width: 0; }
+.eyebrow { font: 500 12px/1 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+code { font-family: var(--font-mono); font-size: .86em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+a { color: var(--ink); }
+
+header { display: grid; gap: 16px; }
+.lead { font-size: 17px; }
+.facts { display: flex; flex-wrap: wrap; gap: 10px; }
+.fact { display: flex; align-items: baseline; gap: 10px; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 10px 14px; min-width: 0; }
+.fact b { font: 600 22px/1 var(--font-display); font-variant-numeric: tabular-nums; color: var(--ink); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.swatch { width: 14px; height: 14px; border-radius: 3px; border: 1.5px solid; display: inline-block; }
+.swatch.vlm { background: var(--vlm-bg); border-color: var(--vlm); }
+.swatch.emb { background: var(--emb-bg); border-color: var(--emb); }
+.swatch.sto { background: var(--sto-bg); border-color: var(--sto); }
+.swatch.none { background: var(--surface); border-color: var(--line); }
+.swatch.dia { background: var(--surface); border-color: var(--muted); transform: rotate(45deg) scale(.8); }
+
+.toc { display: flex; flex-wrap: wrap; gap: 8px; }
+.toc a { font: 500 13px/1 var(--font-body); text-decoration: none; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 8px 12px; color: var(--fg); }
+.toc a:hover { border-color: var(--ink); }
+
+/* Diagrams */
+figure { margin: 0; display: grid; gap: 12px; min-width: 0; }
+.scroll { overflow-x: auto; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.flow { display: block; width: 100%; min-width: 940px; height: auto; color: var(--muted); }
+.flow .box rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+.flow .box.vlm rect { fill: var(--vlm-bg); stroke: var(--vlm); }
+.flow .box.emb rect { fill: var(--emb-bg); stroke: var(--emb); }
+.flow .box.sto rect { fill: var(--sto-bg); stroke: var(--sto); }
+.flow .box.end rect { fill: transparent; stroke-dasharray: 4 3; }
+.flow .dia polygon { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; }
+.flow .t { font: 600 13px var(--font-body); fill: var(--fg); }
+.flow .s { font: 400 11px var(--font-body); fill: var(--muted); }
+.flow .b { font: 600 11px var(--font-mono); fill: var(--muted); }
+.flow .vlm .b { fill: var(--vlm); }
+.flow .emb .b { fill: var(--emb); }
+.flow .sto .b { fill: var(--sto); }
+.flow .edge { stroke: currentColor; stroke-width: 1.4; fill: none; }
+.flow .edge.dash { stroke-dasharray: 4 4; }
+.flow .lbl { font: 400 11px var(--font-body); fill: var(--muted); }
+.flow .yes { font: 600 11px var(--font-body); fill: var(--fg); }
+.flow .col { font: 500 11px var(--font-mono); letter-spacing: .08em; fill: var(--muted); }
+.flow .stage { font: 600 12px var(--font-mono); letter-spacing: .06em; fill: var(--ink); }
+.flow .rule { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+figcaption { font-size: 13px; color: var(--muted); max-width: 84ch; }
+
+/* Steps */
+.stages { display: grid; gap: 16px; }
+.stagecard { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; display: grid; gap: 12px; min-width: 0; }
+.stagecard header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.num { font: 600 13px/1 var(--font-mono); color: var(--ink); border: 1.5px solid var(--ink); border-radius: 999px; width: 28px; height: 28px; display: inline-grid; place-items: center; flex: none; }
+.who { font: 500 12px/1.3 var(--font-mono); color: var(--muted); }
+.stagecard ol { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
+.stagecard li { padding-left: 4px; }
+.stagecard li::marker { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.ref { font-family: var(--font-mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.tag { display: inline-block; white-space: nowrap; font: 500 11px/1 var(--font-mono); letter-spacing: .03em; padding: 3px 6px; border-radius: 4px; border: 1px solid; vertical-align: 1px; }
+.tag.vlm { color: var(--vlm); background: var(--vlm-bg); border-color: var(--vlm); }
+.tag.emb { color: var(--emb); background: var(--emb-bg); border-color: var(--emb); }
+.note { font-size: 14px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 12px; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-top: 1px solid var(--line); }
+thead th { border-top: 0; font: 500 11px/1.3 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); background: var(--bg); }
+td.mono { font-family: var(--font-mono); font-size: 12.5px; }
+td.num { font-family: var(--font-mono); font-weight: 500; white-space: nowrap; }
+.wide-table { min-width: 820px; }
+
+footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <div class="eyebrow">Sentinel · the whole application</div>
+  <h1>How Sentinel works, from camera to alert</h1>
+  <p class="lead prose">Sentinel watches camera footage and lets operators search it and set alerts in plain English. It keeps only the footage where something happens. A vision-language model (VLM) describes each short stretch of that footage, and local models turn the descriptions and pictures into vectors. Search and triggers both work on that stored index.</p>
+  <div class="facts">
+    <div class="fact"><b>3</b><span>ways in: live camera, uploaded file, operator</span></div>
+    <div class="fact"><b>6</b><span>processes: ingestion, API, 3 workers, the UI</span></div>
+    <div class="fact"><b>3</b><span>stores: MinIO, PostgreSQL + pgvector, Redis</span></div>
+    <div class="fact"><b>60–90 s</b><span>from an action to its alert on a laptop</span></div>
+  </div>
+  <nav class="toc" aria-label="Contents">
+    <a href="#flow">The complete flow</a>
+    <a href="#steps">Step by step</a>
+    <a href="#parts">The parts</a>
+    <a href="#data">Where data lives</a>
+    <a href="#ui">The screens</a>
+    <a href="#run">Running it</a>
+  </nav>
+</header>
+
+<section id="flow">
+  <h2>The complete flow</h2>
+  <p class="prose muted">The left column runs by itself whenever footage arrives. The right column starts when an operator does something. The arrows between them show where operator work feeds the automatic pipeline.</p>
+  <div class="legend" aria-label="Legend">
+    <span><i class="swatch vlm"></i>Calls the VLM</span>
+    <span><i class="swatch emb"></i>Local embedding models</span>
+    <span><i class="swatch none"></i>No model</span>
+    <span><i class="swatch dia"></i>Decision</span>
+  </div>
+  <figure>
+    <div class="scroll">
+      <svg class="flow" viewBox="0 0 1160 1488" role="img" aria-label="Flowchart of Sentinel. Automatic path: live camera or uploaded MP4, change detector, if something moves store a segment, else a static period; plan windows, describe each window with the VLM, embed it, save it; check the camera&#x27;s triggers, verify with the VLM, extend an open event or create one, hold it for the post-roll, write evidence and send the alert, then evidence marks. Operator paths: write, compile, test and enable a trigger; investigate with filters, embedding, hybrid search, grouping, verification and opening a result, which queues marks; review events, confirm or dismiss, and export.">
+        <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+        <text class="col" x="40" y="24">RUNS BY ITSELF</text>
+        <text class="col" x="720" y="24">OPERATOR ACTIONS</text>
+        <text class="stage" x="40" y="52">1 · FOOTAGE IN</text>
+        <g class="box"><rect x="40" y="66" width="190" height="56" rx="6"/><text class="t" x="54" y="88">Live camera</text><text class="s" x="54" y="106">RTSP · ingestion process</text></g>
+        <g class="box"><rect x="250" y="66" width="190" height="56" rx="6"/><text class="t" x="264" y="88">Upload an MP4</text><text class="s" x="264" y="106">Cameras page · checked, staged</text></g>
+        <line class="edge dash" x1="440" y1="94" x2="499" y2="94" marker-end="url(#arr)"/>
+        <text class="lbl" x="470" y="87" text-anchor="middle">overlaps</text>
+        <g class="box end"><rect x="500" y="66" width="180" height="56" rx="6"/><text class="t" x="514" y="88">Refused (409)</text><text class="s" x="514" y="106">camera already has footage</text></g>
+        <line class="edge" x1="135" y1="122" x2="135" y2="151" marker-end="url(#arr)"/>
+        <line class="edge" x1="345" y1="122" x2="345" y2="151" marker-end="url(#arr)"/>
+        <g class="box"><rect x="40" y="152" width="400" height="56" rx="6"/><text class="t" x="54" y="174">Change detector</text><text class="s" x="54" y="192">1 fps · pixel change + SSIM · masks per camera</text></g>
+        <line class="edge" x1="240" y1="208" x2="240" y2="237" marker-end="url(#arr)"/>
+        <g class="dia"><polygon points="240,238 360,268 240,298 120,268"/><text class="t" x="240" y="273" text-anchor="middle">Something moving?</text></g>
+        <line class="edge" x1="360" y1="268" x2="499" y2="268" marker-end="url(#arr)"/>
+        <text class="yes" x="368" y="261">no</text>
+        <g class="box sto"><rect x="500" y="240" width="180" height="56" rx="6"/><text class="t" x="514" y="262">Static period</text><text class="s" x="514" y="280">one reference frame</text></g>
+        <line class="edge" x1="240" y1="298" x2="240" y2="327" marker-end="url(#arr)"/>
+        <text class="yes" x="248" y="317">yes</text>
+        <g class="box sto"><rect x="40" y="328" width="400" height="56" rx="6"/><text class="t" x="54" y="350">Store the segment</text><text class="s" x="54" y="368">H.264, up to 30 s, 10 s before and after · MinIO + PostgreSQL</text></g>
+        <line class="edge" x1="240" y1="384" x2="240" y2="437" marker-end="url(#arr)"/>
+        <text class="stage" x="40" y="416">2 · ANALYSIS</text>
+        <text class="lbl" x="248" y="416">analysis queue</text>
+        <g class="box"><rect x="40" y="438" width="400" height="56" rx="6"/><text class="t" x="54" y="460">Plan windows</text><text class="s" x="54" y="478">12 s each, a new one every 9 s · 6 keyframes to MinIO</text></g>
+        <line class="edge" x1="240" y1="494" x2="240" y2="523" marker-end="url(#arr)"/>
+        <g class="box vlm"><rect x="40" y="524" width="400" height="56" rx="6"/><text class="t" x="54" y="546">Describe the window</text><text class="s" x="54" y="564">6 keyframes → summary, people, objects, actions (JSON)</text><text class="b" x="428" y="546" text-anchor="end">VLM #1</text></g>
+        <line class="edge" x1="240" y1="580" x2="240" y2="609" marker-end="url(#arr)"/>
+        <g class="box emb"><rect x="40" y="610" width="400" height="56" rx="6"/><text class="t" x="54" y="632">Embed the window</text><text class="s" x="54" y="650">bge: the description · SigLIP2: each keyframe</text><text class="b" x="428" y="632" text-anchor="end">EMBED</text></g>
+        <line class="edge" x1="240" y1="666" x2="240" y2="695" marker-end="url(#arr)"/>
+        <g class="box sto"><rect x="40" y="696" width="400" height="56" rx="6"/><text class="t" x="54" y="718">Save to PostgreSQL + pgvector</text><text class="s" x="54" y="736">description, keyframes, vectors · window done</text></g>
+        <line class="edge" x1="240" y1="752" x2="240" y2="805" marker-end="url(#arr)"/>
+        <text class="stage" x="40" y="784">3 · TRIGGERS AND ALERTS</text>
+        <text class="lbl" x="248" y="784"></text>
+        <g class="box"><rect x="40" y="806" width="400" height="56" rx="6"/><text class="t" x="54" y="828">Check this camera&#x27;s enabled triggers</text><text class="s" x="54" y="846">structured: actions in order · semantic: vector score</text></g>
+        <line class="edge" x1="240" y1="862" x2="240" y2="891" marker-end="url(#arr)"/>
+        <g class="dia"><polygon points="240,892 350,922 240,952 130,922"/><text class="t" x="240" y="927" text-anchor="middle">Rule matches?</text></g>
+        <line class="edge" x1="350" y1="922" x2="499" y2="922" marker-end="url(#arr)"/>
+        <text class="yes" x="358" y="915">no</text>
+        <g class="box end"><rect x="500" y="894" width="180" height="56" rx="6"/><text class="t" x="514" y="916">Nothing happens</text><text class="s" x="514" y="934">the window stays searchable</text></g>
+        <line class="edge" x1="240" y1="952" x2="240" y2="981" marker-end="url(#arr)"/>
+        <text class="yes" x="248" y="971">yes</text>
+        <g class="box vlm"><rect x="40" y="982" width="400" height="56" rx="6"/><text class="t" x="54" y="1004">Verify on the keyframes</text><text class="s" x="54" y="1022">up to 12 keyframes, when the rule asks</text><text class="b" x="428" y="1004" text-anchor="end">VLM #3</text></g>
+        <line class="edge dash" x1="440" y1="1010" x2="499" y2="1010" marker-end="url(#arr)"/>
+        <text class="lbl" x="470" y="1003" text-anchor="middle">rejected</text>
+        <g class="box end"><rect x="500" y="982" width="180" height="56" rx="6"/><text class="t" x="514" y="1004">No event</text><text class="s" x="514" y="1022">or confidence too low</text></g>
+        <line class="edge" x1="240" y1="1038" x2="240" y2="1067" marker-end="url(#arr)"/>
+        <g class="dia"><polygon points="240,1068 380,1098 240,1128 100,1098"/><text class="t" x="240" y="1103" text-anchor="middle">Same trigger within cooldown?</text></g>
+        <line class="edge" x1="380" y1="1098" x2="499" y2="1098" marker-end="url(#arr)"/>
+        <text class="yes" x="386" y="1091">yes</text>
+        <g class="box"><rect x="500" y="1070" width="180" height="56" rx="6"/><text class="t" x="514" y="1092">Extend the open event</text><text class="s" x="514" y="1110">evidence and marks redone</text></g>
+        <line class="edge" x1="240" y1="1128" x2="240" y2="1157" marker-end="url(#arr)"/>
+        <text class="yes" x="248" y="1147">no</text>
+        <g class="box"><rect x="40" y="1158" width="400" height="56" rx="6"/><text class="t" x="54" y="1180">Create the event, hold it</text><text class="s" x="54" y="1198">until footage up to the post-roll is stored</text></g>
+        <line class="edge" x1="240" y1="1214" x2="240" y2="1243" marker-end="url(#arr)"/>
+        <g class="box"><rect x="40" y="1244" width="400" height="56" rx="6"/><text class="t" x="54" y="1266">Write evidence, send the alert</text><text class="s" x="54" y="1284">default worker · Redis → WS /live/events → UI</text></g>
+        <line class="edge" x1="240" y1="1300" x2="240" y2="1329" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="1319">marks queue</text>
+        <g class="box vlm"><rect x="40" y="1330" width="400" height="56" rx="6"/><text class="t" x="54" y="1352">Evidence marks</text><text class="s" x="54" y="1370">marks worker · boxes per keyframe, tracks, pick</text><text class="b" x="428" y="1352" text-anchor="end">VLM #6 #7</text></g>
+        <text class="stage" x="720" y="52">A · SET UP A TRIGGER</text>
+        <g class="box"><rect x="720" y="66" width="400" height="56" rx="6"/><text class="t" x="734" y="88">Write a rule</text><text class="s" x="734" y="106">&quot;alert me when someone leaves a bag&quot; · starts disabled</text></g>
+        <line class="edge" x1="920" y1="122" x2="920" y2="151" marker-end="url(#arr)"/>
+        <g class="box vlm"><rect x="720" y="152" width="400" height="56" rx="6"/><text class="t" x="734" y="174">Compile the rule</text><text class="s" x="734" y="192">text only · structured or semantic · &quot;Understood as&quot;</text><text class="b" x="1108" y="174" text-anchor="end">VLM #2</text></g>
+        <line class="edge" x1="920" y1="208" x2="920" y2="237" marker-end="url(#arr)"/>
+        <g class="box emb"><rect x="720" y="238" width="400" height="56" rx="6"/><text class="t" x="734" y="260">Test on past footage</text><text class="s" x="734" y="278">would-be events, no real ones</text><text class="b" x="1108" y="260" text-anchor="end">EMBED + VLM #5</text></g>
+        <line class="edge" x1="920" y1="294" x2="920" y2="323" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="324" width="400" height="56" rx="6"/><text class="t" x="734" y="346">Enable the trigger</text><text class="s" x="734" y="364">checked on every new window of its cameras</text></g>
+        <polyline class="edge" points="720,352 700,352 700,834 441,834" marker-end="url(#arr)"/>
+        <text class="lbl" x="694" y="593" text-anchor="end">enabled rule</text>
+        <text class="stage" x="720" y="412">B · INVESTIGATE</text>
+        <g class="box"><rect x="720" y="434" width="400" height="56" rx="6"/><text class="t" x="734" y="456">Ask a question</text><text class="s" x="734" y="474">&quot;someone left a bag on CAM-02 yesterday&quot;</text></g>
+        <line class="edge" x1="920" y1="490" x2="920" y2="519" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="520" width="400" height="56" rx="6"/><text class="t" x="734" y="542">Read camera and time filters</text><text class="s" x="734" y="560">fixed rules · the API answers at once</text></g>
+        <line class="edge" x1="920" y1="576" x2="920" y2="605" marker-end="url(#arr)"/>
+        <g class="box emb"><rect x="720" y="606" width="400" height="56" rx="6"/><text class="t" x="734" y="628">Embed the question</text><text class="s" x="734" y="646">bge text vector + SigLIP2 text vector</text><text class="b" x="1108" y="628" text-anchor="end">EMBED</text></g>
+        <line class="edge" x1="920" y1="662" x2="920" y2="691" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="692" width="400" height="56" rx="6"/><text class="t" x="734" y="714">Hybrid search</text><text class="s" x="734" y="732">text, picture, keyword, action, event scores</text></g>
+        <line class="edge" x1="920" y1="748" x2="920" y2="777" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="778" width="400" height="56" rx="6"/><text class="t" x="734" y="800">Group into evidence clips</text><text class="s" x="734" y="818">neighbours merged, gaps marked</text></g>
+        <line class="edge" x1="920" y1="834" x2="920" y2="863" marker-end="url(#arr)"/>
+        <g class="box vlm"><rect x="720" y="864" width="400" height="56" rx="6"/><text class="t" x="734" y="886">Verify the top 5</text><text class="s" x="734" y="904">verified or rejected</text><text class="b" x="1108" y="886" text-anchor="end">VLM #4</text></g>
+        <line class="edge" x1="920" y1="920" x2="920" y2="949" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="950" width="400" height="56" rx="6"/><text class="t" x="734" y="972">Watch the results arrive</text><text class="s" x="734" y="990">WS progress · recent searches, re-run</text></g>
+        <line class="edge" x1="920" y1="1006" x2="920" y2="1035" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="1036" width="400" height="56" rx="6"/><text class="t" x="734" y="1058">Open a result</text><text class="s" x="734" y="1076">plays merged evidence</text></g>
+        <polyline class="edge" points="720,1064 710,1064 710,1358 441,1358" marker-end="url(#arr)"/>
+        <text class="lbl" x="575" y="1351" text-anchor="middle">first open queues marks</text>
+        <text class="stage" x="720" y="1124">C · REVIEW EVENTS</text>
+        <g class="box"><rect x="720" y="1146" width="400" height="56" rx="6"/><text class="t" x="734" y="1168">Alert arrives</text><text class="s" x="734" y="1186">Events page and dashboard, live</text></g>
+        <line class="edge" x1="920" y1="1202" x2="920" y2="1231" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="1232" width="400" height="56" rx="6"/><text class="t" x="734" y="1254">Watch the evidence</text><text class="s" x="734" y="1272">pre-roll to post-roll · marks on/off</text></g>
+        <line class="edge" x1="920" y1="1288" x2="920" y2="1317" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="1318" width="400" height="56" rx="6"/><text class="t" x="734" y="1340">Confirm or dismiss</text><text class="s" x="734" y="1358">with an optional note</text></g>
+        <line class="edge" x1="920" y1="1374" x2="920" y2="1403" marker-end="url(#arr)"/>
+        <g class="box"><rect x="720" y="1404" width="400" height="56" rx="6"/><text class="t" x="734" y="1426">Export an MP4</text><text class="s" x="734" y="1444">with or without marks · default worker</text></g>
+      </svg>
+    </div>
+    <figcaption>Dashed boxes are where a path ends without an event. "VLM" boxes call the vision-language model: OpenRouter when an API key is set, otherwise the local in-process model or your own vLLM server. "EMBED" boxes run bge-base-en-v1.5 (text) and SigLIP2 (pictures) on this machine. For why each model call is made, see <a href="Sentinel%20Model%20Calls.html">Sentinel Model Calls</a>.</figcaption>
+  </figure>
+</section>
+
+<section id="steps">
+  <h2>Step by step</h2>
+  <div class="stages">
+
+    <article class="stagecard">
+      <header><span class="num">1</span><h3>Footage comes in</h3><span class="who">ingestion process · upload worker (default queue)</span></header>
+      <ol>
+        <li><strong>Live cameras.</strong> The ingestion process (<code>python -m services.ingestion</code>) reads the camera list every 30 s and watches each enabled RTSP camera. One FFmpeg process per camera records the stream into 5 s fragments without re-encoding, and passes one frame per second to the change detector.</li>
+        <li><strong>Uploads.</strong> On the Cameras page an operator uploads an MP4 with the time it was recorded. The API checks the file at once, stages it in MinIO and queues it. A file whose time span overlaps footage already on that camera is refused (409), because a camera can't show two scenes at once.</li>
+        <li><strong>Change detection.</strong> Pixel change plus SSIM at 1 fps decides whether anything is moving. Each camera can have its own sensitivity and masks for areas to ignore. No model runs here.</li>
+        <li><strong>Only activity is kept.</strong> Activity becomes H.264 segments of up to about 30 s, with 10 s (uploads) or 10–15 s (live) before and after. Still stretches become static periods with one reference picture. Time when a camera is unreachable becomes an <code>offline</code> static period.</li>
+        <li><strong>Nothing is lost on short outages.</strong> Live footage waits in <code>data/outbox/</code> until MinIO and PostgreSQL have it. A dropped stream is retried after 1, 2, 5 and 10 s, then every 30 s. Camera status and the latest snapshot go to Redis and MinIO every 5 s.</li>
+        <li>Each stored segment is queued for analysis.</li>
+      </ol>
+      <p class="ref">services/ingestion/* · shared/video/change_detector.py · services/api/routers/videos.py</p>
+    </article>
+
+    <article class="stagecard">
+      <header><span class="num">2</span><h3>Footage is analysed</h3><span class="who">analysis worker (analysis queue)</span></header>
+      <ol>
+        <li><strong>Plan windows.</strong> Each segment is cut into 12 s windows that overlap by 3 s. Six keyframes per window are saved to MinIO.</li>
+        <li><strong>Describe</strong> <span class="tag vlm">VLM #1</span> The VLM looks at the 6 keyframes and returns JSON: a summary, the people and objects, actions from a fixed vocabulary, uncertainties and a confidence. The prompt also names what the camera's semantic triggers look for, so the description mentions it when it's seen.</li>
+        <li><strong>Embed</strong> <span class="tag emb">EMBED</span> bge turns the description into a text vector. SigLIP2 turns each keyframe into a picture vector. Both run on this machine.</li>
+        <li><strong>Store.</strong> The description, keyframes and vectors go into PostgreSQL + pgvector. The window is marked <code>done</code>, and it's checked against triggers straight away (step 3).</li>
+        <li><strong>When things go wrong.</strong> Temporary trouble (VLM, MinIO or the database unreachable) is retried after 30 s, 2 min and 10 min. A rejected request or used-up quota fails at once, with the provider's message. Failed or stuck segments get a <em>Retry</em> button on the Cameras page.</li>
+      </ol>
+      <p class="note">With OpenRouter a window takes about 5–10 s. The local model on a CPU takes about 5–6 minutes per window. <code>ANALYSIS_ENABLED=false</code> stores footage without analysing it.</p>
+      <p class="ref">services/analysis/windows.py · observations.py · tasks.py</p>
+    </article>
+
+    <article class="stagecard">
+      <header><span class="num">3</span><h3>Triggers fire and alerts go out</h3><span class="who">analysis worker · default worker</span></header>
+      <ol>
+        <li><strong>Only this camera's triggers.</strong> Each finished window is checked against the enabled triggers assigned to its own camera.</li>
+        <li><strong>Match.</strong> A <em>structured</em> rule needs its actions in order, within its time gap, plus its entity classes (for example <code>place_object → leave</code> with a person and a portable object). A <em>semantic</em> rule needs the window's search score for the rule text to reach 0.6. When the VLM will verify the match, that bar drops to 0.25.</li>
+        <li><strong>Verify</strong> <span class="tag vlm">VLM #3</span> When the rule asks for it, the VLM checks up to 12 stored keyframes. A rejection means no event. With the local model, or when the VLM fails, the event is still made and marked "not verified" or "couldn't be verified".</li>
+        <li><strong>Confidence and cooldown.</strong> The confidence must reach the trigger's minimum (default 0.8). The same trigger on the same camera within its cooldown (default 120 s) extends the open event instead of making a new one.</li>
+        <li><strong>Hold for the post-roll.</strong> The event waits until the footage up to its post-roll (default 20 s) is stored. Then the default worker writes the evidence, from the pre-roll (default 10 s) to the post-roll, and publishes the alert through Redis to <code>WS /live/events</code>.</li>
+      </ol>
+      <p class="ref">services/triggers/matching.py · evaluate.py · events.py · notices.py</p>
+    </article>
+
+    <article class="stagecard">
+      <header><span class="num">4</span><h3>Evidence gets marks</h3><span class="who">marks worker (marks queue)</span></header>
+      <ol>
+        <li>After the alert (the alert never waits for marks), and again each time the event is extended, the marks worker takes the clip. It also does this when an operator first opens an Investigate result.</li>
+        <li><strong>Find boxes</strong> <span class="tag vlm">VLM #6</span> About one keyframe per second (up to 60, at 1024 px) goes to the VLM, which returns boxes for the people and objects. The boxes are linked into tracks and followed between keyframes with optical flow.</li>
+        <li><strong>Pick the tracks</strong> <span class="tag vlm">VLM #7</span> Each track is shown on its own, outlined in its surroundings, with a question: does this fit the trigger or question? Only the picked tracks are drawn. The person holding a picked object is picked with it.</li>
+        <li>The player draws the picked marks over the video, with <em>Marks on/off</em>. The footage itself never changes.</li>
+      </ol>
+      <p class="note">Marks arrive a few minutes after the alert. They're off with the local model unless <code>MARKS_LOCAL_MODEL=true</code>.</p>
+      <p class="ref">services/marks/* · shared/model_adapters/grounding.py</p>
+    </article>
+
+    <article class="stagecard">
+      <header><span class="num">5</span><h3>An operator investigates</h3><span class="who">API · query worker (query queue)</span></header>
+      <ol>
+        <li><strong>Ask.</strong> For example "someone left a bag on CAM-02 yesterday afternoon". The API reads camera names and time phrases out of the text with fixed rules, stores the query and queues it. It answers at once with what it understood.</li>
+        <li><strong>Embed the question</strong> <span class="tag emb">EMBED</span> bge for the text index, SigLIP2 for the picture index. The first query waits about 40 s while the query worker loads these models.</li>
+        <li><strong>Hybrid search.</strong> Within the filters, the candidates are the 50 nearest descriptions, the 50 nearest keyframes and the 20 best full-text matches. Each is scored on text, picture, keyword, action and event signals, and the scores are added with weights.</li>
+        <li><strong>Group into evidence.</strong> The 10 best hits take their neighbouring windows. Windows at most 2 s apart become one clip, and clips on one camera at most 10 minutes apart become one result. Gaps are shown as gaps, never played as if continuous.</li>
+        <li><strong>Verify the top 5</strong> <span class="tag vlm">VLM #4</span> Each is marked verified (confidence ≥ 0.6) or rejected. The local model skips this step.</li>
+        <li><strong>Watch.</strong> Results stream to the page over <code>WS /queries/{id}/progress</code>, first as possible matches and then verified one by one. Opening a result plays its merged evidence and queues its marks (step 4). Past searches stay under <em>Recent searches</em> and can be run again or deleted.</li>
+      </ol>
+      <p class="ref">services/query_engine/filters.py · retrieval.py · hybrid.py · evidence.py · verify.py · run.py</p>
+    </article>
+
+    <article class="stagecard">
+      <header><span class="num">6</span><h3>An operator sets up a trigger</h3><span class="who">API · query worker</span></header>
+      <ol>
+        <li><strong>Write the rule</strong> in plain English, pick cameras, and set the minimum confidence, cooldown and pre- and post-roll. A new trigger starts <em>disabled</em>.</li>
+        <li><strong>Compile</strong> <span class="tag vlm">VLM #2</span> Only the rule text goes to the VLM. It comes back as a structured rule (actions, alternative wordings, entities, time gap) or a semantic one (search text), plus whether to verify matches. The builder shows this as "Understood as". If compiling fails, the trigger can't be enabled until <em>Compile again</em> succeeds.</li>
+        <li><strong>Test on past footage</strong> <span class="tag emb">EMBED</span> <span class="tag vlm">VLM #5</span> On an uploaded video, the last hour, the last 24 hours or a time range. It lists would-be events (would report, rejected, below confidence) and creates no real events.</li>
+        <li><strong>Enable.</strong> From now on, every new window on its cameras is checked (step 3). Changing the wording compiles the rule again and disables the trigger.</li>
+      </ol>
+      <p class="ref">services/triggers/compile.py · compile_prompt.py · testing.py · services/api/routers/triggers.py</p>
+    </article>
+
+    <article class="stagecard">
+      <header><span class="num">7</span><h3>An operator reviews events</h3><span class="who">API · default worker</span></header>
+      <ol>
+        <li>New alerts appear live on the Events page and dashboard. The Events list filters by status, camera, trigger and time.</li>
+        <li>The event page plays the evidence from pre-roll to post-roll, with gaps marked and marks on or off, and shows the summary and the verification reason.</li>
+        <li><strong>Acknowledge</strong> it as confirmed or dismissed, with an optional note.</li>
+        <li><strong>Export</strong> it as one MP4 (FFmpeg on the default worker), with a 2 s card such as "5 minutes 12 seconds not shown" between separate parts. A second option, <em>With marks</em>, burns the stored boxes into the video. No model is called.</li>
+      </ol>
+      <p class="ref">services/api/routers/events.py · services/events/playback.py · export.py</p>
+    </article>
+
+  </div>
+</section>
+
+<section id="parts">
+  <h2>The parts</h2>
+  <p class="prose muted">Each Python process does one job, and they hand work to each other through Redis queues. Slow work, like analysing a backlog or marking a long event, can never hold up a search or an alert.</p>
+  <figure>
+    <div class="scroll">
+      <svg class="flow" viewBox="0 0 1160 560" role="img" aria-label="Parts diagram. IP cameras feed the live ingestion process; the browser talks to the API. Both put work on Redis queues, which three workers take: upload and analysis, query, and marks. Workers write to MinIO and PostgreSQL with pgvector. The workers call the vision-language model and run the embedding models.">
+        <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+        <g class="box"><rect x="40" y="30" width="340" height="60" rx="6"/><text class="t" x="54" y="52">IP cameras</text><text class="s" x="54" y="70">RTSP streams on the local network</text></g>
+        <g class="box"><rect x="410" y="30" width="340" height="60" rx="6"/><text class="t" x="424" y="52">Operator&#x27;s browser</text><text class="s" x="424" y="70">Next.js UI on :3000</text></g>
+        <g class="box vlm"><rect x="780" y="30" width="340" height="60" rx="6"/><text class="t" x="794" y="52">Vision-language model</text><text class="s" x="794" y="70">OpenRouter · own vLLM server · or local</text><text class="b" x="1108" y="52" text-anchor="end">VLM</text></g>
+        <line class="edge" x1="210" y1="90" x2="210" y2="139" marker-end="url(#arr)"/>
+        <line class="edge" x1="580" y1="90" x2="580" y2="139" marker-start="url(#arr)" marker-end="url(#arr)"/>
+        <text class="lbl" x="588" y="120">REST + WebSockets</text>
+        <g class="box"><rect x="40" y="140" width="340" height="60" rx="6"/><text class="t" x="54" y="162">Live ingestion process</text><text class="s" x="54" y="180">FFmpeg, change detection, outbox</text></g>
+        <g class="box"><rect x="410" y="140" width="340" height="60" rx="6"/><text class="t" x="424" y="162">API (FastAPI)</text><text class="s" x="424" y="180">on :8000 · checks uploads, queues work</text></g>
+        <g class="box emb"><rect x="780" y="140" width="340" height="60" rx="6"/><text class="t" x="794" y="162">Embedding models</text><text class="s" x="794" y="180">bge-base-en-v1.5 + SigLIP2, inside workers</text><text class="b" x="1108" y="162" text-anchor="end">EMBED</text></g>
+        <line class="edge" x1="210" y1="200" x2="210" y2="249" marker-end="url(#arr)"/>
+        <line class="edge" x1="580" y1="200" x2="580" y2="249" marker-start="url(#arr)" marker-end="url(#arr)"/>
+        <text class="lbl" x="218" y="230">segment queued</text>
+        <text class="lbl" x="588" y="230">jobs out · alerts and progress in</text>
+        <g class="box sto"><rect x="40" y="250" width="1080" height="60" rx="6"/><text class="t" x="54" y="272">Redis</text><text class="s" x="54" y="290">queues: default · analysis · query · marks   |   event notices · camera status · worker heartbeats</text></g>
+        <line class="edge" x1="205" y1="310" x2="205" y2="359" marker-end="url(#arr)"/>
+        <line class="edge" x1="580" y1="310" x2="580" y2="359" marker-end="url(#arr)"/>
+        <line class="edge" x1="955" y1="310" x2="955" y2="359" marker-end="url(#arr)"/>
+        <g class="box"><rect x="40" y="360" width="330" height="60" rx="6"/><text class="t" x="54" y="382">Upload + analysis worker</text><text class="s" x="54" y="400">-Q default,analysis · VLM #1, #3 · embeddings</text></g>
+        <g class="box"><rect x="415" y="360" width="330" height="60" rx="6"/><text class="t" x="429" y="382">Query worker</text><text class="s" x="429" y="400">-Q query · VLM #2, #4, #5 · embeddings</text></g>
+        <g class="box"><rect x="790" y="360" width="330" height="60" rx="6"/><text class="t" x="804" y="382">Marks worker</text><text class="s" x="804" y="400">-Q marks · VLM #6, #7</text></g>
+        <line class="edge" x1="205" y1="420" x2="205" y2="469" marker-start="url(#arr)" marker-end="url(#arr)"/>
+        <line class="edge" x1="660" y1="420" x2="660" y2="469" marker-start="url(#arr)" marker-end="url(#arr)"/>
+        <line class="edge" x1="955" y1="420" x2="955" y2="469" marker-start="url(#arr)" marker-end="url(#arr)"/>
+        <g class="box sto"><rect x="40" y="470" width="520" height="60" rx="6"/><text class="t" x="54" y="492">MinIO</text><text class="s" x="54" y="510">segments, keyframes, snapshots, uploads, exports</text></g>
+        <g class="box sto"><rect x="600" y="470" width="520" height="60" rx="6"/><text class="t" x="614" y="492">PostgreSQL + pgvector</text><text class="s" x="614" y="510">cameras, windows, vectors, triggers, events, queries, marks</text></g>
+      </svg>
+    </div>
+    <figcaption>Arrows show the main path of work. The ingestion process and the API also read and write MinIO and PostgreSQL directly. The VLM is reached over an OpenAI-compatible API: OpenRouter, your own vLLM server via <code>VLM_BASE_URL</code>, or the local in-process model when no key is set. The embedding models always run inside the workers.</figcaption>
+  </figure>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>Process</th><th>Start command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Live ingestion</td><td class="mono">python -m services.ingestion</td><td>Records RTSP cameras, detects change, stores segments and static periods, publishes camera status and snapshots. Only one runs at a time.</td></tr>
+        <tr><td>API</td><td class="mono">uvicorn services.api.main:app</td><td>REST and WebSockets for the UI on :8000. Checks and stages uploads, queues work, forwards alerts and query progress.</td></tr>
+        <tr><td>Upload + analysis worker</td><td class="mono">celery … -Q default,analysis</td><td><em>default</em>: splits uploads into segments, finishes held events, exports MP4s. <em>analysis</em>: windows, VLM #1, embeddings, live trigger checks and VLM #3.</td></tr>
+        <tr><td>Query worker</td><td class="mono">celery … -Q query -n query@%h</td><td>Investigate searches and VLM #4, compiling rules (VLM #2), trigger tests (VLM #5).</td></tr>
+        <tr><td>Marks worker</td><td class="mono">celery … -Q marks -n marks@%h</td><td>Evidence marks for events and opened results (VLM #6 and #7).</td></tr>
+        <tr><td>UI</td><td class="mono">cd frontend; npm run dev</td><td>The Next.js operator UI on :3000.</td></tr>
+        <tr><td>Infrastructure</td><td class="mono">docker compose up -d</td><td>PostgreSQL + pgvector, MinIO, Redis and MediaMTX (RTSP server, also used for the simulated cameras).</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note prose">Every worker keeps a heartbeat in Redis, so the UI can say when, for example, a query is waiting because no query worker is running.</p>
+</section>
+
+<section id="data">
+  <h2>Where data lives</h2>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>Store</th><th>Holds</th><th>Written by</th></tr></thead>
+      <tbody>
+        <tr><td>MinIO <span class="muted">(bucket sentinel)</span></td><td>Video segments, staged uploads, keyframes, static-period reference frames, camera snapshots, event exports</td><td>Ingestion, API, workers</td></tr>
+        <tr><td>PostgreSQL + pgvector</td><td><code>cameras</code>, <code>uploads</code>, <code>video_segments</code>, <code>static_periods</code>; <code>analysis_windows</code>, <code>keyframes</code>, <code>text_embeddings</code>; <code>triggers</code>, <code>trigger_cameras</code>, <code>trigger_tests</code>; <code>events</code>, <code>event_evidence</code>; <code>query_sessions</code>, <code>query_results</code>, <code>query_evidence</code>; <code>evidence_marks</code>; <code>index_settings</code> (which embedding models built the index)</td><td>Everything except the UI</td></tr>
+        <tr><td>Redis</td><td>Job queues (default, analysis, query, marks), event notices for live alerts, camera status, worker heartbeats</td><td>API, ingestion, workers</td></tr>
+        <tr><td>Local disk <span class="muted">(data/)</span></td><td>Live ingestion's rolling buffer and outbox; damaged footage in <code>outbox-failed/</code></td><td>Ingestion</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note prose">Camera addresses are encrypted with <code>FERNET_KEY</code> and never returned by the API. All ports listen on 127.0.0.1 unless <code>BIND_ADDRESS</code> is set. Real camera footage stays on the local network: only test videos may go to OpenRouter.</p>
+</section>
+
+<section id="ui">
+  <h2>The screens</h2>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>Page</th><th>What the operator does there</th></tr></thead>
+      <tbody>
+        <tr><td>Dashboard</td><td>Sees cameras online, active triggers, events to review, the latest events, and whether the API, database and video storage are up.</td></tr>
+        <tr><td>Live</td><td>Sees each RTSP camera's state (online, connecting, offline, disabled) and its latest picture, refreshed every 5 s.</td></tr>
+        <tr><td>Cameras</td><td>Adds RTSP or file cameras, tests connections, uploads videos, browses stored segments and their analysis status, retries failed analysis, deletes a camera with all its footage.</td></tr>
+        <tr><td>Investigate</td><td>Asks questions, watches results arrive and get verified, plays merged evidence with marks, and re-runs or deletes past searches.</td></tr>
+        <tr><td>Triggers</td><td>Writes rules, sees what they were understood as, tests them on past footage, enables and disables them.</td></tr>
+        <tr><td>Events</td><td>Gets live alerts, reviews evidence, confirms or dismisses, exports an MP4 with or without marks.</td></tr>
+        <tr><td>Settings</td><td>Reads the main configuration values. They're changed in <code>.env</code>, followed by a restart of the API and workers.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="run">
+  <h2>Running it</h2>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>When</th><th>Steps</th></tr></thead>
+      <tbody>
+        <tr><td>Once</td><td>Create the venv and <code>pip install -e ".[dev]"</code>, copy <code>.env.example</code> to <code>.env</code> (optionally set <code>VLM_API_KEY</code>), <code>docker compose up -d</code>, <code>alembic upgrade head</code>, download the embedding models (about 2 GB), then <code>npm install</code> in <code>frontend/</code>.</td></tr>
+        <tr><td>Every time</td><td>Start Docker, then the processes in the table above, each in its own terminal. Open <code>http://localhost:3000</code>. API docs are at <code>http://127.0.0.1:8000/docs</code>.</td></tr>
+        <tr><td>Without cameras</td><td><code>docker compose --profile sim up -d</code> starts two looping RTSP test cameras at <code>rtsp://127.0.0.1:8554/cam-01</code> and <code>cam-02</code>.</td></tr>
+        <tr><td>Stop</td><td>Ctrl+C in each terminal (live ingestion stores its open segments first), then <code>docker compose down</code>. Data stays in Docker volumes.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<footer class="prose">
+  Taken from the code and README on branch <code>feature/marks-pick-precise</code> on 1 December 2026. Companion page: <a href="Sentinel%20Model%20Calls.html">Sentinel Model Calls</a>, which covers each VLM call, why it's made and what it costs.
+</footer>
+
+</div>
+</body>
+</html>

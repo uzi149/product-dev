@@ -2,6 +2,7 @@
 history (step 4.6): list, Run again, delete."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
@@ -21,6 +22,8 @@ from shared.database.models import (
     QuerySession,
     VideoSegment,
 )
+from shared.jobs.celery_app import QUERY_QUEUE, RUN_QUERY
+from shared.jobs.heartbeat import beat
 
 T0 = datetime(2026, 3, 7, 9, 0, tzinfo=UTC)
 
@@ -117,6 +120,39 @@ def test_a_queue_that_is_down_is_503_and_the_query_fails(client, camera, engine)
 def test_unknown_queries_are_404(client, queries_queued):
     assert client.get(f"/queries/{uuid4()}").status_code == 404
     assert client.get(f"/queries/{uuid4()}/results").status_code == 404
+    assert client.get(f"/queries/{uuid4()}/wait").status_code == 404
+
+
+def test_the_wait_of_a_pending_query(client, queries_queued, camera, fake_redis):
+    """Why it waits (ADR 0045): no worker, tasks in front of it, or Redis unreadable."""
+    query_id = post(client, "a bag").json()["id"]
+    task = {"headers": {"task": RUN_QUERY, "argsrepr": f"['{query_id}']"}}
+    other = {"headers": {"task": RUN_QUERY, "argsrepr": f"['{uuid4()}']"}}
+    fake_redis.lpush(QUERY_QUEUE, json.dumps(other), json.dumps(task))
+    assert client.get(f"/queries/{query_id}/wait").json() == {
+        "worker": "not_running",
+        "ahead": 1,
+        "queued": True,
+    }
+
+    beat(fake_redis, [QUERY_QUEUE], "host:1")
+    assert client.get(f"/queries/{query_id}/wait").json()["worker"] == "running"
+
+    fake_redis.down = True
+    assert client.get(f"/queries/{query_id}/wait").json() == {
+        "worker": "unknown",
+        "ahead": None,
+        "queued": None,
+    }
+
+
+def test_a_query_a_worker_took_waits_for_nothing(client, queries_queued, finished, fake_redis):
+    fake_redis.down = True  # not even read
+    assert client.get(f"/queries/{finished}/wait").json() == {
+        "worker": "running",
+        "ahead": 0,
+        "queued": True,
+    }
 
 
 @pytest.fixture

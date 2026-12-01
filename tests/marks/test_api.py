@@ -82,6 +82,23 @@ def test_new_marks_on_the_way_are_shown_as_updating(client, add_event, evidence,
 
 def test_marks_of_an_unknown_event_are_404(client):
     assert client.get(f"/events/{uuid4()}/marks").status_code == 404
+    assert client.post(f"/events/{uuid4()}/marks").status_code == 404
+
+
+def test_opening_an_event_asks_again_for_failed_marks(
+    client, add_event, evidence, add_marks, marking, backend
+):
+    backend("api")
+    event = add_event(evidence)
+    assert client.post(f"/events/{event.id}/marks").json()["status"] == "none"
+    row = add_marks(event_id=event.id, status="failed", reason="HTTP 402", tracks_json=[TRACK],
+                    pick_status="done")  # fmt: skip
+    state = client.post(f"/events/{event.id}/marks").json()
+    assert state["status"] == "pending" and state["updating"]  # the earlier boxes stay shown
+    assert marking == [row.id]
+    # Asked again while it runs or once done: nothing more is queued.
+    assert client.post(f"/events/{event.id}/marks").json()["status"] == "pending"
+    assert marking == [row.id]
 
 
 def test_the_marked_export_waits_for_the_marks(client, exports, add_event, evidence, add_marks):
@@ -152,10 +169,11 @@ def result(session, camera, add_segment):
 
 @pytest.fixture
 def backend(monkeypatch):
-    """Run the API with this VLM backend."""
+    """Run the API with this VLM backend (and, for the local one, marks switched on or not)."""
 
-    def use(name: str) -> None:
+    def use(name: str, local_marks: bool = False) -> None:
         monkeypatch.setenv("VLM_BACKEND", name)
+        monkeypatch.setenv("MARKS_LOCAL_MODEL", "true" if local_marks else "false")
         get_settings.cache_clear()
 
     yield use
@@ -186,6 +204,14 @@ def test_with_the_local_model_a_result_is_not_marked(client, result, marking, ba
     state = client.post(f"/queries/{query.id}/results/{evidence.id}/marks").json()
     assert state["status"] == "skipped" and "local model" in state["reason"]
     assert marking == []
+
+
+def test_with_marks_on_for_the_local_model_a_result_is_marked(client, result, marking, backend):
+    backend("local", local_marks=True)
+    query, evidence = result
+    state = client.post(f"/queries/{query.id}/results/{evidence.id}/marks").json()
+    assert state["status"] == "pending"
+    assert len(marking) == 1
 
 
 def test_a_result_of_another_query_is_404(client, result, session):

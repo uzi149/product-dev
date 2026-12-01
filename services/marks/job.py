@@ -2,10 +2,13 @@
 
 **Events** are marked after their evidence is written (`process_finish`: the first alert and every
 extension); **Investigate results** when the operator opens one. Both run as `mark_evidence` on
-the query worker (ADR 0028), so marking never holds up an alert or live analysis. With the local
-model marks are off: the row says `skipped` and nothing is queued.
+the marks worker (`-Q marks`, ADR 0044), so marking never holds up an alert, live analysis or a
+search. With the local
+model marks are off unless `MARKS_LOCAL_MODEL` is on (ADR 0039): the row says `skipped` and
+nothing is queued.
 
-An event extended while it is being marked is marked again. An older run never overwrites a newer
+An event extended while it is being marked is marked again; a marking queued for a version that
+is already marked returns at once (ADR 0044). An older run never overwrites a newer
 one: the event's `updated_at` at the start of a run is stored with its marks
 (`evidence_updated_at`), and a run whose event has changed since keeps its marks but leaves the
 newer request's status, so the player shows them as "updating".
@@ -67,8 +70,13 @@ def _target(session: Session, row: EvidenceMarks) -> _Target | None:
         rows = evidence_rows(session, event.id)
         manifest = event_manifest(event, rows)
         rule = trigger.compiled_rule_json or {}
-        question = trigger.natural_language_rule
-        labels = grounding_labels(question, rule.get("required_entities") or [])
+        # The compiled search text says what is looked for without "report when", and names the
+        # thing when the operator's wording doesn't ("using mobile" -> "someone using a mobile
+        # phone"): the pick asks about it, the labels come from both.
+        search_text = (rule.get("search_text") or "").strip()
+        question = search_text or trigger.natural_language_rule
+        named = f"{trigger.natural_language_rule} {search_text}"
+        labels = grounding_labels(named, rule.get("required_entities") or [])
         return _Target(manifest, question, labels, event.updated_at,
                        {s.id: s.storage_uri for _, s in rows})  # fmt: skip
     evidence = session.get(QueryEvidence, row.query_evidence_id)
@@ -111,6 +119,14 @@ def _changed_since(session: Session, row: EvidenceMarks, stamp: datetime | None)
     return event is not None and event.updated_at > stamp
 
 
+def _already_marked(session: Session, row: EvidenceMarks) -> bool:
+    """An event's marks are done for its latest version: a copy queued by an earlier extension."""
+    if row.event_id is None or row.status != MarksStatus.DONE or row.evidence_updated_at is None:
+        return False
+    event = session.get(Event, row.event_id)
+    return event is not None and event.updated_at <= row.evidence_updated_at
+
+
 def process_marks(
     marks_id: UUID,
     session_factory: Callable[[], Session] | None = None,
@@ -125,6 +141,11 @@ def process_marks(
             return
         if row.status in (MarksStatus.DONE, MarksStatus.SKIPPED) and row.event_id is None:
             return  # a result's marks asked twice
+        if _already_marked(session, row):
+            # Every extension of a live event queues a marking; the first run after the last
+            # extension marks it, the copies queued before it stop here (ADR 0044).
+            log.info("marks %s are already up to date with their event", marks_id)
+            return
         target = _target(session, row)
         if target is None:
             return

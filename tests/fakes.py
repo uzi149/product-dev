@@ -14,9 +14,15 @@ class FakeVLM:
     """A VLM with scripted answers. Each item of `replies` is the text to answer, an exception
     to raise, or a function of (frames, prompt) returning the text. The last item repeats."""
 
-    def __init__(self, replies: list[str | VLMError | Callable], model: str = "fake-vlm"):
+    def __init__(
+        self,
+        replies: list[str | VLMError | Callable],
+        model: str = "fake-vlm",
+        image_size: tuple[int, int] | None = None,
+    ):
         self.replies = list(replies)
         self.model = model
+        self.image_size = image_size  # what a local model reports it saw
         self.calls: list[dict] = []
 
     @property
@@ -34,7 +40,7 @@ class FakeVLM:
         if isinstance(reply, VLMError):
             raise reply
         text = reply(frames, prompt) if callable(reply) else reply
-        return VLMReply(text=text, model=self.model, latency_ms=1)
+        return VLMReply(text=text, model=self.model, latency_ms=1, image_size=self.image_size)
 
 
 def fake_vector(key: bytes) -> np.ndarray:
@@ -92,6 +98,8 @@ class FakeRedis:
     def __init__(self):
         self.data: dict[str, bytes] = {}
         self.ttl: dict[str, int | None] = {}
+        self.lists: dict[str, list[bytes]] = {}  # newest first, as LPUSH leaves them
+        self.hashes: dict[str, dict[str, bytes]] = {}
         self.down = False  # True: every command raises, as when Redis can't be reached
 
     def _check(self):
@@ -121,6 +129,27 @@ class FakeRedis:
     def delete(self, *keys):
         self._check()
         return sum(self.data.pop(k, None) is not None for k in keys)
+
+    def lpush(self, key, *values):
+        self._check()
+        items = self.lists.setdefault(key, [])
+        for value in values:
+            items.insert(0, value.encode() if isinstance(value, str) else value)
+        return len(items)
+
+    def lrange(self, key, start, end):
+        self._check()
+        items = self.lists.get(key, [])
+        return items[start:] if end == -1 else items[start : end + 1]
+
+    def hset(self, key, field, value):
+        self._check()
+        self.hashes.setdefault(key, {})[field] = value.encode() if isinstance(value, str) else value
+        return 1
+
+    def hvals(self, key):
+        self._check()
+        return list(self.hashes.get(key, {}).values())
 
     def eval(self, script, numkeys, key, token, *args):
         """The heartbeat's compare-and-expire / compare-and-delete scripts."""

@@ -1,0 +1,461 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Sentinel Model Calls</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+/* Layout: one reading column (~68ch) with full-width figure and tables; amber = paid VLM call, teal = local embedding */
+:root {
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --fg: #1a2330;
+  --muted: #5a6575;
+  --line: #d3d9e1;
+  --ink: #1f3b5c;
+  --vlm: #a85407;
+  --vlm-bg: #fdf1e1;
+  --emb: #0d7268;
+  --emb-bg: #e1f3ef;
+  --code-bg: #eceff3;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10151c; --surface: #17202a; --fg: #e4e9ef; --muted: #9ba7b6; --line: #2b3643;
+    --ink: #a7c6ea; --vlm: #f0a650; --vlm-bg: #2b2013; --emb: #55c6b5; --emb-bg: #11302b;
+    --code-bg: #1f2935; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10151c; --surface: #17202a; --fg: #e4e9ef; --muted: #9ba7b6; --line: #2b3643;
+  --ink: #a7c6ea; --vlm: #f0a650; --vlm-bg: #2b2013; --emb: #55c6b5; --emb-bg: #11302b;
+  --code-bg: #1f2935; color-scheme: dark;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.6 var(--font-body);
+}
+.page {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-block: 40px 64px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid;
+  gap: 48px;
+}
+.prose { max-width: 68ch; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; color: var(--fg); }
+h1 { font-size: clamp(30px, 5vw, 42px); line-height: 1.1; font-weight: 600; }
+h2 { font-size: 26px; line-height: 1.2; font-weight: 600; }
+h3 { font-size: 19px; line-height: 1.25; font-weight: 600; }
+p { margin: 0; }
+section { display: grid; gap: 18px; min-width: 0; }
+.eyebrow {
+  font: 500 12px/1 var(--font-mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+code, .mono { font-family: var(--font-mono); font-size: .86em; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+
+header { display: grid; gap: 16px; }
+.lead { font-size: 17px; color: var(--fg); }
+
+.facts { display: flex; flex-wrap: wrap; gap: 10px; }
+.fact {
+  display: flex; align-items: baseline; gap: 10px;
+  border: 1px solid var(--line); background: var(--surface);
+  border-radius: 8px; padding: 10px 14px; min-width: 0;
+}
+.fact b { font: 600 22px/1 var(--font-display); font-variant-numeric: tabular-nums; }
+.fact.vlm b { color: var(--vlm); }
+.fact.emb b { color: var(--emb); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.swatch { width: 14px; height: 14px; border-radius: 3px; border: 1.5px solid; display: inline-block; }
+.swatch.vlm { background: var(--vlm-bg); border-color: var(--vlm); }
+.swatch.emb { background: var(--emb-bg); border-color: var(--emb); }
+.swatch.none { background: var(--surface); border-color: var(--line); }
+
+.tag {
+  display: inline-block; white-space: nowrap;
+  font: 500 11px/1 var(--font-mono); letter-spacing: .03em;
+  padding: 4px 7px; border-radius: 4px; border: 1px solid;
+}
+.tag.vlm { color: var(--vlm); background: var(--vlm-bg); border-color: var(--vlm); }
+.tag.emb { color: var(--emb); background: var(--emb-bg); border-color: var(--emb); }
+.tag.none { color: var(--muted); background: transparent; border-color: var(--line); }
+
+/* Flowchart */
+figure { margin: 0; display: grid; gap: 12px; min-width: 0; }
+.scroll { overflow-x: auto; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.flow { display: block; width: 100%; min-width: 940px; height: auto; color: var(--muted); }
+.flow .box rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+.flow .box.vlm rect { fill: var(--vlm-bg); stroke: var(--vlm); }
+.flow .box.emb rect { fill: var(--emb-bg); stroke: var(--emb); }
+.flow .t { font: 600 13px var(--font-body); fill: var(--fg); }
+.flow .s { font: 400 11px var(--font-body); fill: var(--muted); }
+.flow .b { font: 600 11px var(--font-mono); }
+.flow .vlm .b { fill: var(--vlm); }
+.flow .emb .b { fill: var(--emb); }
+.flow .div { stroke: var(--line); stroke-width: 1; }
+.flow .vlm .div { stroke: var(--vlm); opacity: .3; }
+.flow .emb .div { stroke: var(--emb); opacity: .3; }
+.flow .w { font: 400 11.5px var(--font-body); fill: var(--fg); }
+.flow .wk { font-weight: 600; fill: var(--muted); }
+.flow .vlm .wk { fill: var(--vlm); }
+.flow .emb .wk { fill: var(--emb); }
+.flow .edge { stroke: currentColor; stroke-width: 1.4; fill: none; }
+.flow .edge.dash { stroke-dasharray: 4 4; }
+.flow .lbl { font: 400 11px var(--font-body); fill: var(--muted); }
+.flow .col { font: 500 11px var(--font-mono); letter-spacing: .08em; fill: var(--muted); }
+figcaption { font-size: 13px; color: var(--muted); max-width: 80ch; }
+
+/* Features */
+.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 16px; }
+.feature {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  padding: 18px 18px 8px; display: grid; gap: 10px; align-content: start; min-width: 0;
+}
+.feature p.what { font-size: 14px; color: var(--muted); }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; }
+.steps li {
+  display: grid; grid-template-columns: 86px 1fr; gap: 12px;
+  padding: 10px 0; border-top: 1px solid var(--line); min-width: 0;
+}
+.steps li > div { min-width: 0; font-size: 14px; }
+.steps .name { font-weight: 600; }
+.steps .ref { display: block; font-family: var(--font-mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-top: 1px solid var(--line); }
+thead th {
+  border-top: 0; font: 500 11px/1.3 var(--font-mono); letter-spacing: .06em;
+  text-transform: uppercase; color: var(--muted); background: var(--bg);
+}
+td.num { font-family: var(--font-mono); font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.ref { font-family: var(--font-mono); font-size: 12px; color: var(--muted); min-width: 180px; }
+.wide-table { min-width: 860px; }
+
+/* Cost */
+.cost { display: grid; gap: 12px; }
+.cost-row { display: grid; grid-template-columns: 150px 1fr; gap: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.cost-row strong { font-family: var(--font-display); font-size: 17px; font-weight: 600; }
+.level { font: 500 11px/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; display: block; margin-top: 6px; }
+.level.high { color: var(--vlm); }
+.level.low { color: var(--muted); }
+
+.callout {
+  border: 1.5px solid var(--emb); background: var(--emb-bg);
+  border-radius: 10px; padding: 18px 20px; display: grid; gap: 10px;
+}
+.callout ul, .plain-list { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.risk-none { color: var(--emb); font-weight: 600; }
+.risk-some { color: var(--vlm); font-weight: 600; }
+
+footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+
+@media (max-width: 560px) {
+  .steps li { grid-template-columns: 1fr; gap: 6px; }
+  .cost-row { grid-template-columns: 1fr; gap: 4px; }
+}
+</style>
+
+<div class="page">
+
+<header>
+  <div class="eyebrow">Sentinel · how the models are used</div>
+  <h1>Where Sentinel calls the vision model, and where it embeds locally</h1>
+  <p class="lead prose">Every vision-language model (VLM) request goes through one method, <code>VisionLanguageModel.complete()</code>. With an API key that is OpenRouter (<code>qwen/qwen3-vl-30b-a3b-instruct</code>) and you pay per call. Embeddings always run on this machine and cost nothing per call.</p>
+  <div class="facts">
+    <div class="fact vlm"><b>7</b><span>places that call the VLM</span></div>
+    <div class="fact emb"><b>2</b><span>local embedding models: bge-base-en-v1.5 (text) and SigLIP2 (images)</span></div>
+    <div class="fact"><b>0</b><span>model calls in ingestion, change detection and query filters</span></div>
+  </div>
+  <div class="legend" aria-label="Legend">
+    <span><i class="swatch vlm"></i>VLM call (paid per call on OpenRouter)</span>
+    <span><i class="swatch emb"></i>Local embedding model (free per call)</span>
+    <span><i class="swatch none"></i>No model</span>
+  </div>
+</header>
+
+<section>
+  <h2>How the app works</h2>
+  <figure>
+    <div class="scroll">
+      <svg class="flow" viewBox="0 0 1160 1416" role="img" aria-label="Flowchart. Every box says why it uses the vision model, a local embedding model or no model. Footage goes through change detection, is stored as segments, split into windows, described by the VLM (call 1), embedded locally, stored, checked against triggers using locally embedded rule text, verified by the VLM (call 3), turned into an event and alert, and marked by the VLM (calls 6 and 7). Operators compile rules with the VLM (call 2), search with local embeddings then verify with the VLM (call 4), open results which queues marks, and test rules with embeddings plus VLM verification (call 5).">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+          </marker>
+        </defs>
+        <text class="col" x="40" y="24">RUNS ON ITS OWN</text>
+        <text class="col" x="720" y="24">OPERATOR ACTIONS</text>
+        <!-- Main pipeline -->
+        <g class="box"><rect x="40" y="40" width="190" height="88" rx="6"/><text class="t" x="54" y="60">Live camera</text><text class="s" x="54" y="77">RTSP stream</text><line class="div" x1="54" y1="86" x2="216" y2="86"/><text class="w" x="54" y="103"><tspan class="wk">No model:</tspan> frames are</text><text class="w" x="54" y="118">just read from the stream</text></g>
+        <g class="box"><rect x="250" y="40" width="190" height="88" rx="6"/><text class="t" x="264" y="60">Uploaded video</text><text class="s" x="264" y="77">file from the browser</text><line class="div" x1="264" y1="86" x2="426" y2="86"/><text class="w" x="264" y="103"><tspan class="wk">No model:</tspan> the file is</text><text class="w" x="264" y="118">just decoded</text></g>
+        <line class="edge" x1="135" y1="128" x2="135" y2="161" marker-end="url(#arr)"/>
+        <line class="edge" x1="345" y1="128" x2="345" y2="161" marker-end="url(#arr)"/>
+        <g class="box"><rect x="40" y="162" width="400" height="88" rx="6"/><text class="t" x="54" y="182">Change detector</text><text class="s" x="54" y="199">1 fps · pixel change + SSIM</text><line class="div" x1="54" y1="208" x2="426" y2="208"/><text class="w" x="54" y="225"><tspan class="wk">No model:</tspan> cheap pixel maths finds motion, so quiet footage</text><text class="w" x="54" y="240">never reaches the paid VLM</text></g>
+        <g class="box"><rect x="520" y="162" width="160" height="88" rx="6"/><text class="t" x="534" y="182">Static period</text><text class="s" x="534" y="199">one reference frame</text><line class="div" x1="534" y1="208" x2="666" y2="208"/><text class="w" x="534" y="225"><tspan class="wk">No model:</tspan> nothing moved,</text><text class="w" x="534" y="240">so nothing to describe</text></g>
+        <line class="edge" x1="440" y1="206" x2="519" y2="206" marker-end="url(#arr)"/>
+        <text class="lbl" x="480" y="199" text-anchor="middle">no change</text>
+        <line class="edge" x1="240" y1="250" x2="240" y2="283" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="271">activity</text>
+        <g class="box"><rect x="40" y="284" width="400" height="88" rx="6"/><text class="t" x="54" y="304">Store the segment</text><text class="s" x="54" y="321">up to 30 s · MinIO + video_segments</text><line class="div" x1="54" y1="330" x2="426" y2="330"/><text class="w" x="54" y="347"><tspan class="wk">No model:</tspan> only saves the clip for the analysis queue</text></g>
+        <line class="edge" x1="240" y1="372" x2="240" y2="405" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="393">analysis queue</text>
+        <g class="box"><rect x="40" y="406" width="400" height="88" rx="6"/><text class="t" x="54" y="426">Plan windows</text><text class="s" x="54" y="443">12 s each, a new one every 9 s, 6 keyframes each</text><line class="div" x1="54" y1="452" x2="426" y2="452"/><text class="w" x="54" y="469"><tspan class="wk">No model:</tspan> fixed timing. The 3 s overlap keeps an action</text><text class="w" x="54" y="484">that crosses a window edge whole</text></g>
+        <line class="edge" x1="240" y1="494" x2="240" y2="527" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="515">per window</text>
+        <g class="box vlm"><rect x="40" y="528" width="400" height="88" rx="6"/><text class="t" x="54" y="548">Describe the window</text><text class="s" x="54" y="565">6 keyframes at 640 px → JSON observation</text><line class="div" x1="54" y1="574" x2="426" y2="574"/><text class="w" x="54" y="591"><tspan class="wk">Why VLM:</tspan> only a vision model turns pixels into words: who</text><text class="w" x="54" y="606">is there and what they do. Search and triggers use it</text><text class="b" x="428" y="548" text-anchor="end">VLM #1</text></g>
+        <line class="edge" x1="240" y1="616" x2="240" y2="649" marker-end="url(#arr)"/>
+        <g class="box emb"><rect x="40" y="650" width="400" height="88" rx="6"/><text class="t" x="54" y="670">Embed the window</text><text class="s" x="54" y="687">bge: description text · SigLIP2: 6 keyframes</text><line class="div" x1="54" y1="696" x2="426" y2="696"/><text class="w" x="54" y="713"><tspan class="wk">Why embed:</tspan> vectors match by meaning, not exact words, and</text><text class="w" x="54" y="728">image vectors catch what the text missed. Free</text><text class="b" x="428" y="670" text-anchor="end">EMBED</text></g>
+        <line class="edge" x1="240" y1="738" x2="240" y2="771" marker-end="url(#arr)"/>
+        <g class="box"><rect x="40" y="772" width="400" height="88" rx="6"/><text class="t" x="54" y="792">PostgreSQL + pgvector</text><text class="s" x="54" y="809">observation + vectors; keyframes in MinIO</text><line class="div" x1="54" y1="818" x2="426" y2="818"/><text class="w" x="54" y="835"><tspan class="wk">No model:</tspan> stored once, so search and triggers read it</text><text class="w" x="54" y="850">back instead of asking the model again</text></g>
+        <line class="edge" x1="240" y1="860" x2="240" y2="893" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="881">each finished window</text>
+        <g class="box"><rect x="40" y="894" width="400" height="88" rx="6"/><text class="t" x="54" y="914">Trigger evaluation</text><text class="s" x="54" y="931">structured: action order · semantic: vector score</text><line class="div" x1="54" y1="940" x2="426" y2="940"/><text class="w" x="54" y="957"><tspan class="wk">No model:</tspan> compares stored actions and vectors, cheap</text><text class="w" x="54" y="972">enough to run on every window</text></g>
+        <g class="box emb"><rect x="520" y="894" width="160" height="88" rx="6"/><text class="t" x="534" y="914">Rule vectors</text><text class="s" x="534" y="931">bge + SigLIP2, cached</text><line class="div" x1="534" y1="940" x2="666" y2="940"/><text class="w" x="534" y="957"><tspan class="wk">Why embed:</tspan> lets a rule be</text><text class="w" x="534" y="972">scored like a question</text><text class="b" x="668" y="914" text-anchor="end">EMBED</text></g>
+        <line class="edge" x1="520" y1="938" x2="441" y2="938" marker-end="url(#arr)"/>
+        <line class="edge" x1="240" y1="982" x2="240" y2="1015" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="1003">match</text>
+        <g class="box vlm"><rect x="40" y="1016" width="400" height="88" rx="6"/><text class="t" x="54" y="1036">Verify the match</text><text class="s" x="54" y="1053">up to 12 keyframes, if the rule asks</text><line class="div" x1="54" y1="1062" x2="426" y2="1062"/><text class="w" x="54" y="1079"><tspan class="wk">Why VLM:</tspan> a word or vector match is only a guess. The</text><text class="w" x="54" y="1094">model looks at the frames again to drop false alerts</text><text class="b" x="428" y="1036" text-anchor="end">VLM #3</text></g>
+        <line class="edge dash" x1="440" y1="1060" x2="478" y2="1060" marker-end="url(#arr)"/>
+        <text class="lbl" x="484" y="1064">rejected → no event</text>
+        <line class="edge" x1="240" y1="1104" x2="240" y2="1137" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="1125">verified or unchecked</text>
+        <g class="box"><rect x="40" y="1138" width="400" height="88" rx="6"/><text class="t" x="54" y="1158">Event + alert</text><text class="s" x="54" y="1175">waits for post-roll, writes evidence, alerts the UI</text><line class="div" x1="54" y1="1184" x2="426" y2="1184"/><text class="w" x="54" y="1201"><tspan class="wk">No model:</tspan> records and sends what the match already decided</text></g>
+        <line class="edge" x1="240" y1="1226" x2="240" y2="1259" marker-end="url(#arr)"/>
+        <text class="lbl" x="248" y="1247">query queue</text>
+        <g class="box vlm"><rect x="40" y="1260" width="400" height="88" rx="6"/><text class="t" x="54" y="1280">Evidence marks</text><text class="s" x="54" y="1297">#6 boxes on up to 60 keyframes · #7 one call per track</text><line class="div" x1="54" y1="1306" x2="426" y2="1306"/><text class="w" x="54" y="1323"><tspan class="wk">#6 Why VLM:</tspan> draws boxes for whatever the rule names</text><text class="w" x="54" y="1338"><tspan class="wk">#7 Why VLM:</tspan> keeps only the tracks the clip is about</text><text class="b" x="428" y="1280" text-anchor="end">VLM #6 #7</text></g>
+        <!-- Operator: triggers -->
+        <g class="box"><rect x="720" y="40" width="400" height="88" rx="6"/><text class="t" x="734" y="60">Write or edit a trigger rule</text><text class="s" x="734" y="77">&quot;alert me when someone leaves a bag&quot;</text><line class="div" x1="734" y1="86" x2="1106" y2="86"/><text class="w" x="734" y="103"><tspan class="wk">No model:</tspan> the operator types plain English</text></g>
+        <g class="box vlm"><rect x="720" y="152" width="400" height="88" rx="6"/><text class="t" x="734" y="172">Compile the rule</text><text class="s" x="734" y="189">text only, once per edit</text><line class="div" x1="734" y1="198" x2="1106" y2="198"/><text class="w" x="734" y="215"><tspan class="wk">Why VLM:</tspan> the only language model in Sentinel. It reads free</text><text class="w" x="734" y="230">English once, so live checks need no VLM call</text><text class="b" x="1108" y="172" text-anchor="end">VLM #2</text></g>
+        <line class="edge" x1="920" y1="128" x2="920" y2="151" marker-end="url(#arr)"/>
+        <polyline class="edge" points="720,196 690,196 690,938 681,938" marker-end="url(#arr)"/>
+        <text class="lbl" x="684" y="528" text-anchor="end">compiled rule</text>
+        <!-- Operator: investigate -->
+        <g class="box"><rect x="720" y="280" width="400" height="88" rx="6"/><text class="t" x="734" y="300">Ask a question (Investigate)</text><text class="s" x="734" y="317">&quot;person with a red bag on CAM-02 yesterday&quot;</text><line class="div" x1="734" y1="326" x2="1106" y2="326"/><text class="w" x="734" y="343"><tspan class="wk">No model:</tspan> the operator&#x27;s own words</text></g>
+        <g class="box"><rect x="720" y="392" width="400" height="88" rx="6"/><text class="t" x="734" y="412">Read camera and time filters</text><text class="s" x="734" y="429">rule-based word matching</text><line class="div" x1="734" y1="438" x2="1106" y2="438"/><text class="w" x="734" y="455"><tspan class="wk">No model:</tspan> camera names and time phrases follow fixed patterns</text></g>
+        <g class="box emb"><rect x="720" y="504" width="400" height="88" rx="6"/><text class="t" x="734" y="524">Embed the question</text><text class="s" x="734" y="541">bge query vector + SigLIP2 text vector</text><line class="div" x1="734" y1="550" x2="1106" y2="550"/><text class="w" x="734" y="567"><tspan class="wk">Why embed:</tspan> puts the question in the same vector space as</text><text class="w" x="734" y="582">the stored windows, for text and for pictures</text><text class="b" x="1108" y="524" text-anchor="end">EMBED</text></g>
+        <g class="box"><rect x="720" y="616" width="400" height="88" rx="6"/><text class="t" x="734" y="636">Hybrid search</text><text class="s" x="734" y="653">pgvector text + image, full text, action words</text><line class="div" x1="734" y1="662" x2="1106" y2="662"/><text class="w" x="734" y="679"><tspan class="wk">No model:</tspan> database scoring over vectors already stored</text></g>
+        <g class="box"><rect x="720" y="728" width="400" height="88" rx="6"/><text class="t" x="734" y="748">Group into evidence clips</text><text class="s" x="734" y="765">neighbouring windows merged, gaps marked</text><line class="div" x1="734" y1="774" x2="1106" y2="774"/><text class="w" x="734" y="791"><tspan class="wk">No model:</tspan> joins neighbouring windows into one clip</text></g>
+        <g class="box vlm"><rect x="720" y="840" width="400" height="88" rx="6"/><text class="t" x="734" y="860">Verify the top 5 results</text><text class="s" x="734" y="877">up to 12 keyframes each</text><line class="div" x1="734" y1="886" x2="1106" y2="886"/><text class="w" x="734" y="903"><tspan class="wk">Why VLM:</tspan> similarity ranks results but can&#x27;t confirm them.</text><text class="w" x="734" y="918">The model checks the frames: verified, possible or rejected</text><text class="b" x="1108" y="860" text-anchor="end">VLM #4</text></g>
+        <g class="box"><rect x="720" y="952" width="400" height="88" rx="6"/><text class="t" x="734" y="972">Open a result</text><text class="s" x="734" y="989">player with marks</text><line class="div" x1="734" y1="998" x2="1106" y2="998"/><text class="w" x="734" y="1015"><tspan class="wk">No model:</tspan> plays stored video; the first open queues marks</text></g>
+        <line class="edge" x1="920" y1="368" x2="920" y2="391" marker-end="url(#arr)"/>
+        <line class="edge" x1="920" y1="480" x2="920" y2="503" marker-end="url(#arr)"/>
+        <line class="edge" x1="920" y1="592" x2="920" y2="615" marker-end="url(#arr)"/>
+        <line class="edge" x1="920" y1="704" x2="920" y2="727" marker-end="url(#arr)"/>
+        <line class="edge" x1="920" y1="816" x2="920" y2="839" marker-end="url(#arr)"/>
+        <line class="edge" x1="920" y1="928" x2="920" y2="951" marker-end="url(#arr)"/>
+        <polyline class="edge" points="720,996 700,996 700,1304 442,1304" marker-end="url(#arr)"/>
+        <text class="lbl" x="570" y="1297" text-anchor="middle">first open queues marks</text>
+        <!-- Operator: trigger test -->
+        <g class="box"><rect x="720" y="1080" width="400" height="88" rx="6"/><text class="t" x="734" y="1100">Test a rule on past footage</text><text class="s" x="734" y="1117">pick cameras and a time range</text><line class="div" x1="734" y1="1126" x2="1106" y2="1126"/><text class="w" x="734" y="1143"><tspan class="wk">No model:</tspan> the operator picks cameras and a time range</text></g>
+        <g class="box emb"><rect x="720" y="1192" width="400" height="88" rx="6"/><text class="t" x="734" y="1212">Search past windows</text><text class="s" x="734" y="1229">rule text embedded, hybrid search, rule check</text><line class="div" x1="734" y1="1238" x2="1106" y2="1238"/><text class="w" x="734" y="1255"><tspan class="wk">Why embed:</tspan> the same search as Investigate, on the rule</text><text class="w" x="734" y="1270">text, to find windows the rule would have hit</text><text class="b" x="1108" y="1212" text-anchor="end">EMBED</text></g>
+        <g class="box vlm"><rect x="720" y="1304" width="400" height="88" rx="6"/><text class="t" x="734" y="1324">Verify would-be events</text><text class="s" x="734" y="1341">up to 10, if the rule asks</text><line class="div" x1="734" y1="1350" x2="1106" y2="1350"/><text class="w" x="734" y="1367"><tspan class="wk">Why VLM:</tspan> the same check live alerts get, so the test</text><text class="w" x="734" y="1382">shows what would really have fired</text><text class="b" x="1108" y="1324" text-anchor="end">VLM #5</text></g>
+        <line class="edge" x1="920" y1="1168" x2="920" y2="1191" marker-end="url(#arr)"/>
+        <line class="edge" x1="920" y1="1280" x2="920" y2="1303" marker-end="url(#arr)"/>
+      </svg>
+    </div>
+    <figcaption>The line under each box's divider says why that step calls the VLM, uses a local embedding model, or needs no model at all. The left column runs by itself for every stored segment. The right column only runs when an operator does something. Amber boxes are paid VLM calls when the backend is OpenRouter. Teal boxes run the local embedding models. Change detection, storage, filters, search scoring, grouping and alerts use no model.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Feature by feature</h2>
+  <p class="prose muted">Each step below says which model it uses, if any, and where it is in the code.</p>
+  <div class="features">
+
+    <article class="feature">
+      <h3>Cameras and uploads</h3>
+      <p class="what">Reads live streams and uploaded files and keeps only the parts with activity.</p>
+      <ol class="steps">
+        <li><span><span class="tag none">no model</span></span><div><span class="name">Change detection</span>: compares frames at 1 fps (pixel change + SSIM) to find activity.<span class="ref">shared/video/change_detector.py</span></div></li>
+        <li><span><span class="tag none">no model</span></span><div><span class="name">Segments and static periods</span>: active parts become segments of up to 30 s, quiet parts keep one reference frame.<span class="ref">services/ingestion/planner.py · file_ingest.py</span></div></li>
+      </ol>
+    </article>
+
+    <article class="feature">
+      <h3>Segment analysis</h3>
+      <p class="what">Turns each stored segment into searchable descriptions and vectors.</p>
+      <ol class="steps">
+        <li><span><span class="tag none">no model</span></span><div><span class="name">Plan windows</span>: 12 s windows, a new one every 9 s, 6 keyframes each, saved to MinIO.<span class="ref">services/analysis/windows.py</span></div></li>
+        <li><span><span class="tag vlm">VLM #1</span></span><div><span class="name">Describe the window</span>: 6 keyframes at 640 px. Returns a summary, entities, actions and objects as JSON. Bad JSON gets one stricter retry. Names what the camera's semantic triggers watch for.<span class="ref">services/analysis/observations.py:107</span></div></li>
+        <li><span><span class="tag emb">EMBED</span></span><div><span class="name">Text vector</span>: bge-base-en-v1.5 embeds the summary plus its actions and objects (<code>embed_documents</code>).<span class="ref">services/analysis/tasks.py:281</span></div></li>
+        <li><span><span class="tag emb">EMBED</span></span><div><span class="name">Image vectors</span>: SigLIP2 embeds each of the 6 keyframes (<code>embed_images</code>).<span class="ref">services/analysis/tasks.py:282</span></div></li>
+      </ol>
+    </article>
+
+    <article class="feature">
+      <h3>Trigger setup</h3>
+      <p class="what">Turns the operator's plain-English rule into criteria the system can check.</p>
+      <ol class="steps">
+        <li><span><span class="tag vlm">VLM #2</span></span><div><span class="name">Compile the rule</span>: text only, no images. Returns a structured rule (action sequence, entities) or a semantic one (search text). Runs once each time a rule is created or edited.<span class="ref">services/triggers/compile.py:137</span></div></li>
+      </ol>
+    </article>
+
+    <article class="feature">
+      <h3>Live trigger evaluation</h3>
+      <p class="what">Checks every finished window against the camera's enabled triggers.</p>
+      <ol class="steps">
+        <li><span><span class="tag none">no model</span></span><div><span class="name">Structured rules</span>: matches the stored actions and entities in order, within the rule's gap.<span class="ref">services/triggers/matching.py</span></div></li>
+        <li><span><span class="tag emb">EMBED</span></span><div><span class="name">Semantic rules</span>: the rule's search text is embedded once per worker (bge <code>embed_query</code> + SigLIP2 <code>embed_text</code>, cached), then scored against the window's stored vectors.<span class="ref">services/triggers/evaluate.py:94</span></div></li>
+        <li><span><span class="tag vlm">VLM #3</span></span><div><span class="name">Verify the match</span>: up to 12 stored keyframes plus the window descriptions. Only when the rule asks for verification and the backend is the API. A rejection means no event.<span class="ref">services/triggers/evaluate.py:242 → query_engine/verify.py:154</span></div></li>
+      </ol>
+    </article>
+
+    <article class="feature">
+      <h3>Events and alerts</h3>
+      <p class="what">Records the event, waits for the post-roll footage, alerts the UI and adds marks.</p>
+      <ol class="steps">
+        <li><span><span class="tag none">no model</span></span><div><span class="name">Event, evidence and alert</span>: holds the event until its footage is stored, writes the evidence clip and publishes the alert over Redis.<span class="ref">services/triggers/events.py</span></div></li>
+        <li><span><span class="tag vlm">VLM #6</span></span><div><span class="name">Find boxes</span>: one call per keyframe, about 1 per second, up to 60, at 1024 px. Then a tracker and optical flow run locally between keyframes. Runs on the first alert <em>and on every extension</em>.<span class="ref">shared/model_adapters/grounding.py:267</span></div></li>
+        <li><span><span class="tag vlm">VLM #7</span></span><div><span class="name">Pick the tracks</span>: one call per track, with 2 crops, asking whether it fits the rule. Only picked tracks are shown.<span class="ref">shared/model_adapters/grounding.py:445</span></div></li>
+      </ol>
+    </article>
+
+    <article class="feature">
+      <h3>Investigate (search)</h3>
+      <p class="what">Answers an operator's question with evidence clips.</p>
+      <ol class="steps">
+        <li><span><span class="tag none">no model</span></span><div><span class="name">Read filters</span>: camera names and time phrases ("yesterday afternoon") are read by rules.<span class="ref">services/query_engine/filters.py</span></div></li>
+        <li><span><span class="tag emb">EMBED</span></span><div><span class="name">Embed the question</span>: bge <code>embed_query</code> for the text index, SigLIP2 <code>embed_text</code> for the picture index.<span class="ref">services/query_engine/retrieval.py:181–182</span></div></li>
+        <li><span><span class="tag none">no model</span></span><div><span class="name">Hybrid search and grouping</span>: weighted pgvector text and image scores, full text and action words, then neighbouring windows merged into clips.<span class="ref">services/query_engine/hybrid.py · evidence.py</span></div></li>
+        <li><span><span class="tag vlm">VLM #4</span></span><div><span class="name">Verify the top 5</span>: one call per result, up to 12 stored keyframes. Each result is marked verified, possible or rejected. Skipped on the local model. A re-run asks again.<span class="ref">services/query_engine/run.py:134 → verify.py:154</span></div></li>
+        <li><span><span class="tag vlm">VLM #6 #7</span></span><div><span class="name">Marks when a result is opened</span>: same as for events, only for the results someone opens.<span class="ref">services/marks/state.py · job.py</span></div></li>
+      </ol>
+    </article>
+
+    <article class="feature">
+      <h3>Trigger test</h3>
+      <p class="what">Shows how a rule would have performed on past footage.</p>
+      <ol class="steps">
+        <li><span><span class="tag emb">EMBED</span></span><div><span class="name">Search past windows</span>: the same hybrid search as Investigate, on the rule's search text, then the rule check.<span class="ref">services/triggers/testing.py:274</span></div></li>
+        <li><span><span class="tag vlm">VLM #5</span></span><div><span class="name">Verify would-be events</span>: up to 10, when the rule asks for verification.<span class="ref">services/triggers/testing.py:304</span></div></li>
+      </ol>
+    </article>
+
+    <article class="feature">
+      <h3>Everything else</h3>
+      <p class="what">Live view, camera management, timelines, settings, event review and export.</p>
+      <ol class="steps">
+        <li><span><span class="tag none">no model</span></span><div><span class="name">No model calls</span>: these read what analysis already stored. A burned-in marks export draws stored boxes and doesn't ask the model again.<span class="ref">services/api/routers/* · services/events/export.py</span></div></li>
+      </ol>
+    </article>
+
+  </div>
+</section>
+
+<section>
+  <h2>The 7 VLM call sites</h2>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>#</th><th>Stage</th><th>Fires when</th><th>Each call sends</th><th>Purpose</th><th>Code</th></tr></thead>
+      <tbody>
+        <tr><td class="num">1</td><td>Describe a window</td><td>Every 12 s window of active footage (every 9 s)</td><td>6 images at 640 px, up to 1200 output tokens; a retry if the JSON is bad</td><td>The descriptions that search and triggers are built on</td><td class="ref">analysis/observations.py:107</td></tr>
+        <tr><td class="num">2</td><td>Compile a trigger</td><td>Each time a rule is created or edited</td><td>Text only</td><td>Turns a sentence into a structured or semantic rule</td><td class="ref">triggers/compile.py:137</td></tr>
+        <tr><td class="num">3</td><td>Verify a live match</td><td>Each matching window, when the rule asks for verification</td><td>Up to 12 images + descriptions</td><td>Stops false alerts</td><td class="ref">triggers/evaluate.py:242</td></tr>
+        <tr><td class="num">4</td><td>Verify query results</td><td>Each query (and re-run), top 5 results</td><td>Up to 12 images per result</td><td>Verified vs. possible match</td><td class="ref">query_engine/run.py:134</td></tr>
+        <tr><td class="num">5</td><td>Verify a trigger test</td><td>When an operator tests a rule</td><td>Up to 10 × 12 images</td><td>Estimates how the rule would perform</td><td class="ref">triggers/testing.py:304</td></tr>
+        <tr><td class="num">6</td><td>Find boxes for marks</td><td>Each event (alert and every extension), each opened result</td><td>Up to 60 calls of 1 image at 1024 px</td><td>Boxes over the evidence clip</td><td class="ref">model_adapters/grounding.py:267</td></tr>
+        <tr><td class="num">7</td><td>Pick the marks</td><td>After #6, once per track</td><td>1 image (2 crops)</td><td>Shows only what the clip is about</td><td class="ref">model_adapters/grounding.py:445</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="prose muted">On the local in-process model (no API key), #3, #4 and #6–7 are switched off. #6–7 can be turned back on with <code>MARKS_LOCAL_MODEL</code>.</p>
+</section>
+
+<section>
+  <h2>Local embedding models</h2>
+  <p class="prose muted">Both models run on the machine's CPU (half the cores by default). They are fixed per installation and recorded in <code>index_settings</code>. Changing one means re-indexing, and a worker set up for other models is refused (ADR 0020).</p>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>Where</th><th>Model</th><th>Call</th><th>What is embedded</th><th>Code</th></tr></thead>
+      <tbody>
+        <tr><td>Segment analysis</td><td>bge-base-en-v1.5</td><td><code>embed_documents</code></td><td>The window's summary + actions + visible objects</td><td class="ref">analysis/tasks.py:281</td></tr>
+        <tr><td>Segment analysis</td><td>SigLIP2 base</td><td><code>embed_images</code></td><td>Each of the window's 6 keyframes</td><td class="ref">analysis/tasks.py:282</td></tr>
+        <tr><td>Investigate</td><td>bge-base-en-v1.5</td><td><code>embed_query</code></td><td>The question's search text</td><td class="ref">query_engine/retrieval.py:181</td></tr>
+        <tr><td>Investigate</td><td>SigLIP2 base</td><td><code>embed_text</code></td><td>The question, compared with keyframe vectors</td><td class="ref">query_engine/retrieval.py:182</td></tr>
+        <tr><td>Live semantic triggers</td><td>both</td><td><code>embed_query</code> + <code>embed_text</code></td><td>The rule's search text, once per worker (cached)</td><td class="ref">triggers/evaluate.py:94</td></tr>
+        <tr><td>Trigger test</td><td>both</td><td>through <code>search()</code></td><td>The rule's search text</td><td class="ref">triggers/testing.py:274</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>Where the money goes</h2>
+  <div class="cost prose">
+    <div class="cost-row"><div><strong>VLM #1</strong><span class="level high">The base cost</span></div><p>Grows with hours of active footage × cameras. One hour of non-stop activity on one camera is about 400 calls with 6 images each. Quiet footage costs nothing, because change detection skips it.</p></div>
+    <div class="cost-row"><div><strong>VLM #6 + #7</strong><span class="level high">Most per event</span></div><p>One event can take 60+ image calls, and the whole set runs again each time the event is extended.</p></div>
+    <div class="cost-row"><div><strong>VLM #3</strong><span class="level high">Can grow quietly</span></div><p>When the model will verify, a semantic rule's threshold drops to 0.25 (ADR 0040), so a busy camera sends many windows to verification. Every matching window of an ongoing event is verified again, because verification runs before the event is extended.</p></div>
+    <div class="cost-row"><div><strong>VLM #2, #4, #5</strong><span class="level low">Small</span></div><p>Only run when an operator does something, and each run is bounded (one text call, 5 results, 10 events).</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>How to cut the cost</h2>
+
+  <div class="callout prose">
+    <h3>1. Run the same model on your own server</h3>
+    <p>The biggest saving, with <span class="risk-none">no quality change</span>. The OpenRouter model, Qwen3-VL-30B-A3B, has open weights. Running it on vLLM and setting <code>VLM_BASE_URL</code> to that server (<code>VLM_BACKEND=api</code>, no key) makes all 7 call sites free per call. The model and its answers stay the same.</p>
+    <ul>
+      <li>Real camera footage must stay on the local network anyway (AGENTS.md), so production has to do this regardless. OpenRouter spend is mainly a development and test cost.</li>
+      <li>Don't switch to the local in-process 3B model to save money. It turns off #3, #4 and #6–7 and writes weaker descriptions.</li>
+    </ul>
+  </div>
+
+  <h3>2. If you stay on OpenRouter: savings with no quality change</h3>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>Change</th><th>Saves</th><th>Quality risk</th></tr></thead>
+      <tbody>
+        <tr><td>Don't re-find boxes for keyframes already done when an event is extended (cache by segment, time and labels). The code has no such cache today, so an extension re-finds boxes for the whole clip.</td><td>Most of #6 on long events</td><td class="risk-none">None: same frames, same boxes</td></tr>
+        <tr><td>Skip #3 for windows that only extend an event that is already verified and still open</td><td>Most of #3 on long events</td><td class="risk-none">None for alerts: the event exists already</td></tr>
+        <tr><td>Ask for JSON output with a schema (<code>response_format</code>) where the provider supports it</td><td>The retry calls in #1–5</td><td class="risk-none">None, may improve answers</td></tr>
+        <tr><td>Store query verdicts per question and result, so a re-run doesn't ask again</td><td>Part of #4</td><td class="risk-none">None</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>3. Cheaper, but test on the VIRAT set first</h3>
+  <div class="table-wrap">
+    <table class="wide-table">
+      <thead><tr><th>Change</th><th>Saves</th><th>Quality risk</th></tr></thead>
+      <tbody>
+        <tr><td>Find boxes every 2 s instead of every 1 s (<code>MARKS_KEYFRAME_SECONDS=2</code>); the tracker and optical flow fill the gaps</td><td>About half of #6</td><td class="risk-some">Fast movement may lose its box</td></tr>
+        <tr><td>Use a local open-vocabulary detector (OWLv2, Grounding DINO, YOLO-World) for the boxes and keep the VLM only for the pick (#7). Reverses ADR 0038's choice 1(a).</td><td>Almost all of #6</td><td class="risk-some">Different box quality; adds a model to run</td></tr>
+        <tr><td>Remove the window overlap: 12 s steps instead of 9 s</td><td>About 25% of #1</td><td class="risk-some">Actions that cross a window edge</td></tr>
+        <tr><td>Reuse the description when a window's SigLIP vectors are almost the same as the one before (they are already computed locally)</td><td>#1 on scenes where someone sits still</td><td class="risk-some">Small changes, like a hand-off, can be missed</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Not worth cutting</h3>
+  <ul class="plain-list prose">
+    <li><strong>#1</strong> is the index that search and triggers are built on. Without it there is nothing to search.</li>
+    <li><strong>#2</strong> is a cheap text-only call that runs only when a rule is edited.</li>
+    <li><strong>#3 and #4</strong> are the precision check. Removing them would let noticeably more false alerts and wrong results through.</li>
+  </ul>
+</section>
+
+<footer class="prose">
+  Taken from the code on branch <code>feature/marks-pick-precise</code> on 1 December 2026. Each change above alters how the product behaves, so it needs a step plan and an ADR before any code is written. Nothing has been changed yet.
+</footer>
+
+</div>
+
+</body></html>

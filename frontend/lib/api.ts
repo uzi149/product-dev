@@ -17,6 +17,7 @@ import type {
   QueryInput,
   QueryList,
   QueryState,
+  QueryWait,
   Segment,
   SettingSection,
   StaticPeriod,
@@ -122,6 +123,8 @@ export const api = {
     ),
   createQuery: (input: QueryInput) => request<QueryState>("/queries", json("POST", input)),
   query: (id: string) => request<QueryState>(`/queries/${id}`),
+  /** Why a pending query waits: query worker heartbeat and tasks in front (ADR 0045). */
+  queryWait: (id: string) => request<QueryWait>(`/queries/${id}/wait`),
   /** Query history, newest first (step 4.6); `q`: only questions with every one of its words. */
   queries: (params: { limit: number; offset: number; q?: string }) => {
     const query = new URLSearchParams({ limit: String(params.limit), offset: String(params.offset) });
@@ -178,6 +181,8 @@ export const api = {
   exportState: (id: string, marks = false) =>
     request<ExportState>(`/events/${id}/export${marks ? "?marks=true" : ""}`),
   eventMarks: (id: string) => request<MarksState>(`/events/${id}/marks`),
+  /** Opening an event asks again for marks that failed (VLM out of quota); otherwise nothing. */
+  retryEventMarks: (id: string) => request<MarksState>(`/events/${id}/marks`, { method: "POST" }),
   /** Marks a result the operator opened (step 5.7); asking again changes nothing. */
   markResult: (queryId: string, resultId: string) =>
     request<MarksState>(`/queries/${queryId}/results/${resultId}/marks`, { method: "POST" }),

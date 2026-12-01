@@ -82,10 +82,33 @@ test("the understood chips show what the question was read as", async ({ page })
   await expect.poll(() => sent.length).toBe(2);
   expect(sent[1]).toMatchObject({ parse_cameras: false });
 
-  // Nobody takes the pending query: the page says the query worker isn't running.
-  await expect(page.getByRole("alert").filter({ hasText: "query worker" })).toContainText("isn't running", {
+  // The seeded query was never queued, while the e2e query worker runs: the page says it is no
+  // longer in the queue (ADR 0045).
+  await expect(page.getByRole("alert").filter({ hasText: "no longer in the queue" })).toContainText("Run again", {
     timeout: 20_000,
   });
+});
+
+test("a waiting query says whether the query worker runs and how many jobs are ahead", async ({ page }) => {
+  const { cameraId } = await cameraWithSegment();
+  const pending = seed("--pending", cameraId);
+  let wait = { worker: "running", ahead: 3, queued: true };
+  await page.route(`${API}/queries/${pending}/wait`, (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(wait) }),
+  );
+
+  await page.goto(`/investigate?q=${pending}`);
+  await expect(page.getByRole("status").filter({ hasText: "query worker" })).toContainText(
+    "Waiting behind 3 other jobs on the query worker",
+    { timeout: 20_000 },
+  );
+  await expect(page.getByText("isn't running")).toHaveCount(0);
+
+  wait = { worker: "not_running", ahead: 0, queued: true };
+  await expect(page.getByRole("alert").filter({ hasText: "query worker" })).toContainText(
+    "isn't running. Start it with celery -A shared.jobs.celery_app worker --pool=solo -Q query -n query@%h",
+    { timeout: 10_000 },
+  );
 });
 
 // Query history (step 4.6): the e2e database is shared by every test, so each test looks only

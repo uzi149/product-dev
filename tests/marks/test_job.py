@@ -16,6 +16,7 @@ from shared.database.models import (
     QueryEvidence,
     QuerySession,
 )
+from shared.model_adapters.grounding import PROMPT_VERSION
 from shared.model_adapters.vlm import VLMQuotaExhausted
 from shared.schemas.query import PlaybackManifest, VideoPart
 from tests.events.conftest import at
@@ -59,19 +60,73 @@ def test_an_events_evidence_is_marked(session, engine, event, tools):
 
     row = row_of(session, event)
     assert row.status == "done" and row.reason is None
-    assert row.model == "fake-vlm" and row.prompt_version == 1 and row.keyframes == 5
+    assert row.model == "fake-vlm" and row.prompt_version == PROMPT_VERSION and row.keyframes == 5
     assert row.evidence_updated_at == event.updated_at and row.finished_at == at(500)
-    assert row.pick_status == "none"
+    assert row.pick_status == "done"  # the fake picks none: a single track is checked too
     state = marks_state(row)
     assert [t.label for t in state.tracks] == ["person"] and not state.updating
     # The trigger's rule names "someone" and "an object": person and the object words.
     assert "person, bag" in vlm.calls[0]["prompt"]
 
 
+def test_copies_queued_by_earlier_extensions_dont_mark_again(session, engine, event, tools):
+    """Every extension queues a marking; once the latest version is marked, the copies queued
+    before it return without asking the VLM (ADR 0044)."""
+    first = request_event_marks(session, event, API)
+    session.commit()
+    copy = request_event_marks(session, event, API)  # a second extension's request
+    session.commit()
+    assert copy == first
+    mark(engine, first, tools(FakeVLM([grounder([WALKER])])))
+    assert row_of(session, event).status == "done"
+
+    vlm = FakeVLM([grounder([WALKER])])
+    mark(engine, copy, tools(vlm))
+    assert vlm.calls == []
+    assert row_of(session, event).status == "done"
+
+
+def test_an_event_extended_after_its_marks_is_marked_again(session, engine, event, tools):
+    marks_id = request_event_marks(session, event, API)
+    session.commit()
+    mark(engine, marks_id, tools(FakeVLM([grounder([WALKER])])))
+
+    changed = session.get(Event, event.id)
+    changed.updated_at = event.updated_at + timedelta(seconds=30)
+    request_event_marks(session, changed, API)
+    session.commit()
+    vlm = FakeVLM([grounder([WALKER])])
+    mark(engine, marks_id, tools(vlm))
+    assert vlm.calls
+    row = row_of(session, event)
+    assert row.status == "done" and row.evidence_updated_at == changed.updated_at
+
+
+def test_failed_marks_of_the_same_version_are_tried_again(session, engine, event, tools):
+    marks_id = request_event_marks(session, event, API)
+    session.commit()
+    mark(engine, marks_id, tools(FakeVLM([grounder([WALKER])])))
+    row = row_of(session, event)
+    row.status = "failed"  # e.g. a later run hit a VLM refusal
+    session.commit()
+    vlm = FakeVLM([grounder([WALKER])])
+    mark(engine, marks_id, tools(vlm))
+    assert vlm.calls and row_of(session, event).status == "done"
+
+
 def test_with_the_local_model_nothing_is_queued(session, event):
     assert request_event_marks(session, event, LOCAL) is None
     session.commit()
-    assert row_of(session, event).status == "skipped"
+    row = row_of(session, event)
+    assert row.status == "skipped" and "MARKS_LOCAL_MODEL" in row.reason
+
+
+def test_the_local_model_marks_when_switched_on(session, event):
+    local_on = Settings(_env_file=None, vlm_backend="local", marks_local_model=True)
+    assert request_event_marks(session, event, local_on) is not None
+    session.commit()
+    row = row_of(session, event)
+    assert row.status == "pending" and row.reason is None
 
 
 def test_a_vlm_failure_fails_the_marks_not_the_event(session, engine, event, tools):
@@ -82,6 +137,51 @@ def test_a_vlm_failure_fails_the_marks_not_the_event(session, engine, event, too
     assert row.status == "failed" and "daily limit" in row.reason
     session.refresh(event)
     assert event.status == "new" and event.alerted_at is not None
+
+
+def test_a_refusal_keeps_the_earlier_marks_and_says_why(session, engine, event, tools):
+    """The event is extended while the VLM is out of quota: its earlier marks stay shown and the
+    reason is given, instead of new marks that show nothing (ADR 0043)."""
+    marks_id = request_event_marks(session, event, API)
+    session.commit()
+    mark(engine, marks_id, tools(FakeVLM([grounder([WALKER], fits=("person",))])))
+    first = row_of(session, event)
+    assert first.status == "done" and [t["picked"] for t in first.tracks_json] == [True]
+
+    request_event_marks(session, event, API)
+    session.commit()
+    ground_only = grounder([WALKER])
+
+    def refuse_the_pick(frames, prompt):
+        if "magenta outline" in prompt:
+            raise VLMQuotaExhausted("HTTP 402: insufficient credits")
+        return ground_only(frames, prompt)
+
+    mark(engine, marks_id, tools(FakeVLM([refuse_the_pick])))
+    row = row_of(session, event)
+    assert row.status == "failed" and "insufficient credits" in row.reason
+    state = marks_state(row)
+    assert [t.picked for t in state.tracks] == [True] and state.pick_status == "done"
+
+
+def test_opening_an_event_asks_again_for_failed_marks(session, event):
+    from services.marks.state import request_opened_event_marks
+
+    assert request_opened_event_marks(session, event, API) == (None, False)
+    marks_id = request_event_marks(session, event, API)
+    row = session.get(EvidenceMarks, marks_id)
+    for status, pick, again in (
+        ("done", "done", False),
+        ("running", None, False),
+        ("skipped", None, False),
+        ("failed", None, True),
+        ("done", "failed", True),  # stored before ADR 0043: showed nothing
+    ):
+        row.status, row.pick_status, row.started_at = status, pick, at(500)
+        session.commit()
+        got, queue = request_opened_event_marks(session, event, API, now=at(510))
+        assert (got.id, queue) == (marks_id, again), (status, pick)
+        assert got.status == ("pending" if again else status)
 
 
 def test_an_event_extended_while_marking_keeps_the_new_request(session, engine, event, tools):
