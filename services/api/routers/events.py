@@ -16,14 +16,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
-from services.api.deps import get_export_queue, get_session, get_storage_client
+from services.api.deps import get_export_queue, get_marks_queue, get_session, get_storage_client
 from services.events.playback import (
     best_keyframes,
     event_manifest,
     evidence_rows,
     export_file_name,
 )
-from services.marks.state import marks_state
+from services.marks.state import marks_state, request_opened_event_marks
+from shared.config import get_settings
 from shared.database.models import (
     Camera,
     Event,
@@ -196,6 +197,30 @@ def get_marks(event_id: UUID, session: Session = Depends(get_session)) -> MarksS
     """The boxes around the people and objects of the evidence (step 5.7)."""
     event, _, _ = _get(session, event_id)
     return marks_state(_marks(session, event))
+
+
+@router.post("/{event_id}/marks", response_model=MarksState)
+def retry_marks(
+    event_id: UUID,
+    session: Session = Depends(get_session),
+    queue=Depends(get_marks_queue),
+) -> MarksState:
+    """The operator opened the event: marks that failed (VLM unreachable or out of quota) are
+    asked for again (ADR 0043). Marks done, being made or skipped are left alone."""
+    event, _, _ = _get(session, event_id)
+    row, queue_it = request_opened_event_marks(session, event, get_settings())
+    session.commit()
+    if queue_it and row is not None:
+        try:
+            queue(row.id)
+        except Exception as error:  # noqa: BLE001 - any broker failure
+            row.status = MarksStatus.FAILED
+            row.reason = "the marking queue is not reachable"
+            session.commit()
+            raise HTTPException(
+                503, f"the marking queue is not reachable (is Redis running?): {error}"
+            )
+    return marks_state(row)
 
 
 @router.post("/{event_id}/acknowledge", response_model=EventRead)

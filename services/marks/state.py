@@ -49,6 +49,28 @@ def request_event_marks(session: Session, event: Event, settings: Settings) -> U
     return row.id if queue else None
 
 
+def _needs_another_try(row: EvidenceMarks, now: datetime | None) -> bool:
+    """Failed (the VLM was unreachable or refused: quota used up), abandoned by a stopped worker,
+    or stored by an older version with a failed pick, which shows nothing (ADR 0043)."""
+    if row.status == MarksStatus.FAILED or _abandoned(row, now):
+        return True
+    return row.status == MarksStatus.DONE and row.pick_status == "failed"
+
+
+def request_opened_event_marks(
+    session: Session, event: Event, settings: Settings, now: datetime | None = None
+) -> tuple[EvidenceMarks | None, bool]:
+    """An event the operator opened: marks that failed are asked for again (they were made when
+    the evidence was written; a VLM out of quota then left the event without them). Marks done,
+    being made or skipped are left alone. Returns the row and whether to queue it."""
+    row = session.scalars(select(EvidenceMarks).where(EvidenceMarks.event_id == event.id)).first()
+    if row is None or not _needs_another_try(row, now):
+        return row, False
+    queue = _request(session, row, settings)
+    session.flush()
+    return row, queue
+
+
 def _abandoned(row: EvidenceMarks, now: datetime | None) -> bool:
     """Running for longer than any marking takes: its worker was stopped mid-way (the task comes
     back only when the broker gives it out again, up to an hour later). A pending one is still
@@ -67,7 +89,7 @@ def request_result_marks(
     row = session.scalars(
         select(EvidenceMarks).where(EvidenceMarks.query_evidence_id == evidence.id)
     ).first()
-    if row is not None and row.status != MarksStatus.FAILED and not _abandoned(row, now):
+    if row is not None and not _needs_another_try(row, now):
         return row, False
     if row is None:
         row = EvidenceMarks(query_evidence_id=evidence.id)

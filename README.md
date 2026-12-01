@@ -497,9 +497,12 @@ evaluation off.
 Event evidence and opened Investigate results show **where** the people and objects are (step
 5.7, ADR 0038): the VLM is asked for boxes about once a second of the clip (at most
 `MARKS_MAX_KEYFRAMES`, 60, sent at 1024 px), the boxes are linked into tracks and followed
-between those pictures with optical flow, and one more call picks the tracks the trigger or
-question is about. The player draws only those over the video, in colour with a label (none
-when that call fails); **Marks on/off** hides them. The footage itself never
+between those pictures with optical flow. Then each track is shown to the VLM on its own,
+outlined in its surroundings, and asked whether it fits the trigger or question ("someone using
+a mobile phone": the people using one, not everyone in the room); the person holding a picked
+object is picked with it (ADR 0043). The player draws only those over the video, in colour with
+a label; **Marks on/off** hides them. When the VLM refuses (out of quota, HTTP 402) the marking
+fails with that reason, the earlier boxes stay, and opening the event tries again. The footage itself never
 changes; an event's export has a second choice, **With marks**, with the boxes drawn in.
 
 - Events are marked by the `query` worker after their alert (the alert never waits), and again

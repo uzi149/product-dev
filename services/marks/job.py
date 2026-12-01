@@ -68,10 +68,12 @@ def _target(session: Session, row: EvidenceMarks) -> _Target | None:
         rows = evidence_rows(session, event.id)
         manifest = event_manifest(event, rows)
         rule = trigger.compiled_rule_json or {}
-        question = trigger.natural_language_rule
-        # The compiled search text names the thing when the operator's wording doesn't
-        # ("using mobile" -> "someone using a mobile phone").
-        named = f"{question} {rule.get('search_text') or ''}"
+        # The compiled search text says what is looked for without "report when", and names the
+        # thing when the operator's wording doesn't ("using mobile" -> "someone using a mobile
+        # phone"): the pick asks about it, the labels come from both.
+        search_text = (rule.get("search_text") or "").strip()
+        question = search_text or trigger.natural_language_rule
+        named = f"{trigger.natural_language_rule} {search_text}"
         labels = grounding_labels(named, rule.get("required_entities") or [])
         return _Target(manifest, question, labels, event.updated_at,
                        {s.id: s.storage_uri for _, s in rows})  # fmt: skip

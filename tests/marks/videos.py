@@ -60,14 +60,40 @@ def write_clip(path: Path, seconds: float, movers: list[Mover]) -> Path:
     return path
 
 
-def grounder(movers: list[Mover], pick: str = "[]"):
+def outlined_mover(picture: np.ndarray, movers: list[Mover]) -> Mover | None:
+    """The mover inside the first magenta outline of a pick's picture (ADR 0043), told apart by
+    its texture."""
+    magenta = np.all(picture == (255, 0, 255), axis=2).astype(np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(magenta)
+    if count < 2:
+        return None
+    first = min(range(1, count), key=lambda k: stats[k][0])  # the leftmost view's outline
+    x, y, w, h, _ = stats[first]
+    inside = picture[y + 3 : y + h - 3, x + 3 : x + w - 3]
+    if inside.size == 0:
+        return None
+    grey = cv2.resize(cv2.cvtColor(inside, cv2.COLOR_BGR2GRAY), (30, 60)).astype(float)
+
+    def distance(mover: Mover) -> float:
+        patch = np.clip(person_patch(mover.seed), 0, 255).astype(float)
+        return float(np.mean(np.abs(grey - patch)))
+
+    return min(movers, key=distance)
+
+
+def grounder(movers: list[Mover], fits: tuple[str, ...] = (), pick: str | None = None):
     """A FakeVLM reply: the boxes of the movers in the frame, each labelled as the mover on the
-    nearest row (movers with different labels are on different rows); `pick` answers a pick."""
+    nearest row (movers with different labels are on different rows). A pick (one candidate per
+    call) is answered "fits" for the movers labelled as in `fits`; `pick` answers every pick
+    with that text instead."""
     base = scene_background()
 
     def reply(frames, prompt) -> str:
-        if "candidate" in prompt:
-            return pick
+        if "magenta outline" in prompt:
+            if pick is not None:
+                return pick
+            mover = outlined_mover(frames[0], movers)
+            return json.dumps({"fits": mover is not None and mover.label in fits})
         frame = cv2.cvtColor(frames[0], cv2.COLOR_BGR2GRAY)
         if frame.shape != base.shape:
             frame = cv2.resize(frame, (base.shape[1], base.shape[0]))

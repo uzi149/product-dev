@@ -5,8 +5,18 @@ import { useEffect } from "react";
 import { api } from "./api";
 import { MARKS_POLL_MS, marksBusy } from "./marks";
 
-/** An event's marks (step 5.7), checked again while they are being made. */
+/** An event's marks (step 5.7), checked again while they are being made. Opening the event asks
+ * again for marks that failed (the VLM was out of quota when the evidence was written). */
 export function useEventMarks(eventId: string) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    api
+      .retryEventMarks(eventId)
+      .then((state) => queryClient.setQueryData(["events", "marks", eventId], state))
+      .catch(() => {
+        // The GET below shows what the API has.
+      });
+  }, [queryClient, eventId]);
   return useQuery({
     queryKey: ["events", "marks", eventId],
     queryFn: () => api.eventMarks(eventId),

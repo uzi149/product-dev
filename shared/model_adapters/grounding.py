@@ -8,8 +8,9 @@ Adapted from the reference repository's grounding detector and track matching:
 - `parse_boxes`: JSON or, for a cut-off answer, a regex; boxes in the model's coordinate space
   (`bbox_space`) mapped to 0-1 of the picture; the model's repetition loops, near-duplicates and
   "group" boxes dropped.
-- `pick_tracks`: each track is shown once (a few crops side by side, numbered), and one call per
-  batch asks which candidates the trigger or question is about.
+- `pick_tracks`: each track is shown on its own (two crops side by side, the candidate outlined
+  in its surroundings), and one call per track asks whether it itself fits the trigger or
+  question (ADR 0043; the reference asked about numbered candidates in one call).
 
 Everything here works on 0-1 boxes, so nothing depends on the size of the picture sent.
 """
@@ -17,6 +18,7 @@ Everything here works on 0-1 boxes, so nothing depends on the size of the pictur
 import logging
 import re
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import cv2
@@ -24,13 +26,14 @@ import numpy as np
 
 from shared.model_adapters.images import resize_max_side
 from shared.model_adapters.json_output import extract_json
-from shared.model_adapters.vlm import VisionLanguageModel
+from shared.model_adapters.vlm import VisionLanguageModel, VLMError
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = 1
+# 2: the pick asks, one track per call, whether it itself fits, on outlined crops (ADR 0043).
+PROMPT_VERSION = 2
 GROUNDING_MAX_TOKENS = 1024
-PICK_MAX_TOKENS = 60
+PICK_MAX_TOKENS = 20  # {"fits": false}
 
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2, 0-1 of the picture
 
@@ -276,9 +279,12 @@ def ground(
 # ---------------------------------------------------------------- picking tracks
 
 _CROP_PAD = 0.15
-_CROP_SIDE = 448  # longest side of one view, in px
+# A crop shows at least this share of the frame's shorter side, so a small object (a phone is
+# about 1 % of the picture) is seen in the hand or on the desk it is in, not as a few pixels.
+_MIN_CONTEXT = 0.2
+_CROP_SIDE = 448  # longest side of one view, in px (small crops are scaled up to it)
 _GAP = 8  # px between the views of one candidate
-PICK_BATCH = 12
+_OUTLINE = (255, 0, 255)  # magenta: the candidate inside its crop
 PICK_VIEWS = 2
 
 
@@ -303,20 +309,50 @@ def pick_views(
     return sorted(views)
 
 
+def _span(lo: float, hi: float, least: float, limit: int) -> tuple[int, int]:
+    """[lo, hi] widened around its centre to at least `least` px, kept inside 0..limit."""
+    if hi - lo < least:
+        centre = (lo + hi) / 2
+        lo, hi = centre - least / 2, centre + least / 2
+        if lo < 0:
+            lo, hi = 0.0, min(float(limit), hi - lo)
+        if hi > limit:
+            lo, hi = max(0.0, lo - (hi - limit)), float(limit)
+    return max(0, int(lo)), min(limit, round(hi))
+
+
 def crop(frame: np.ndarray, box: Box) -> np.ndarray | None:
-    """The box with a margin, at most _CROP_SIDE px on its longest side."""
+    """The box with a margin and, for a small one, its surroundings (at least _MIN_CONTEXT of the
+    frame), scaled to _CROP_SIDE px on its longest side, with the box outlined so the model
+    knows which person or object in the picture is the candidate."""
     h, w = frame.shape[:2]
     x1, y1, x2, y2 = box[0] * w, box[1] * h, box[2] * w, box[3] * h
+    if x2 - x1 < 2 or y2 - y1 < 2:
+        return None
     px, py = (x2 - x1) * _CROP_PAD, (y2 - y1) * _CROP_PAD
-    ix1, iy1 = max(0, int(x1 - px)), max(0, int(y1 - py))
-    ix2, iy2 = min(w, int(x2 + px)), min(h, int(y2 + py))
+    least = _MIN_CONTEXT * min(w, h)
+    ix1, ix2 = _span(x1 - px, x2 + px, least, w)
+    iy1, iy2 = _span(y1 - py, y2 + py, least, h)
     if ix2 - ix1 < 4 or iy2 - iy1 < 4:
         return None
-    return resize_max_side(frame[iy1:iy2, ix1:ix2], _CROP_SIDE)
+    view = frame[iy1:iy2, ix1:ix2]
+    scale = _CROP_SIDE / max(view.shape[:2])
+    size = (max(1, round(view.shape[1] * scale)), max(1, round(view.shape[0] * scale)))
+    view = cv2.resize(view, size, interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+    thick = 2
+    cv2.rectangle(
+        view,
+        (max(0, round((x1 - ix1) * scale) - thick), max(0, round((y1 - iy1) * scale) - thick)),
+        (min(size[0] - 1, round((x2 - ix1) * scale) + thick),
+         min(size[1] - 1, round((y2 - iy1) * scale) + thick)),
+        _OUTLINE,
+        thick,
+    )  # fmt: skip
+    return view
 
 
-def candidate_image(views: list[np.ndarray], number: int) -> np.ndarray:
-    """Views side by side, with the candidate number drawn in the corner."""
+def candidate_image(views: list[np.ndarray]) -> np.ndarray:
+    """One candidate's views side by side."""
     height = max(v.shape[0] for v in views)
     width = sum(v.shape[1] for v in views) + _GAP * (len(views) - 1)
     sheet = np.zeros((height, width, 3), np.uint8)
@@ -324,42 +360,51 @@ def candidate_image(views: list[np.ndarray], number: int) -> np.ndarray:
     for view in views:
         sheet[: view.shape[0], x : x + view.shape[1]] = view
         x += view.shape[1] + _GAP
-    label = str(number)
-    scale = max(0.8, height / 300)
-    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
-    cv2.rectangle(sheet, (0, 0), (tw + 12, th + 14), (0, 255, 255), -1)
-    cv2.putText(sheet, label, (6, th + 7), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 2)
     return sheet
 
 
-def pick_prompt(question: str, n: int, multi_view: bool) -> str:
-    """The reference's selection prompt, asking which candidates the trigger or question is about
-    (the reference asked which match a description of one object)."""
-    views = (
-        " Panels side by side in one image are the same candidate at different moments."
-        if multi_view
-        else ""
-    )
+def fits_prompt(question: str, views: int) -> str:
+    """Whether one outlined candidate itself fits the trigger or question (ADR 0043).
+
+    The reference asked, for numbered candidates in one call, which match a description. Asking
+    which ones the footage "is about" took everyone in the scene (an office where one person
+    uses a phone: all nine people), and with a dozen numbered pictures in one call the model
+    mixed up the numbers (it took the person next to the one with the phone). One candidate per
+    call has nothing to number."""
+    moments = f" It shows the same candidate at {views} moments, side by side." if views > 1 else ""
     return (
-        f"These are people and objects seen in security camera footage. Each of the {n} images "
-        f"shows one candidate, numbered 1 to {n} in the order given (the number is also drawn in "
-        f'the corner).{views} The footage was found for this: "{question}". Which candidates '
-        "is it about: the people or objects that take part in it? Look closely at each one. "
-        "Answer only with a JSON list of their numbers, e.g. [2] or [1, 3], and [] if none."
+        "This picture is from a security camera clip. The candidate is the person or object "
+        "inside the magenta outline; the rest of the picture is only its surroundings."
+        f'{moments} The clip was reported for: "{question}". Does the outlined person or '
+        "object itself fit that? A person only if that person is clearly doing it; an object "
+        "only if it is the object it is about. Being in the same scene, being near it, or doing "
+        "something else does not count. Look closely. Answer only with JSON: "
+        '{"fits": true} or {"fits": false}.'
     )
 
 
-def parse_pick(text: str, n: int) -> list[int] | None:
-    """1-based candidate numbers from the answer; None if it can't be read."""
-    match = re.search(r"\[([^\[\]]*)\]", text)
-    if not match:
-        return None
-    picked: list[int] = []
-    for token in re.findall(r"-?\d+", match.group(1)):
-        k = int(token)
-        if 1 <= k <= n and k not in picked:
-            picked.append(k)
-    return picked
+def _truthy(value) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "yes", "false", "no"):
+        return value.strip().lower() in ("true", "yes")
+    return None
+
+
+def parse_fits(text: str) -> bool | None:
+    """The answer's verdict: {"fits": true}, or a bare true / false / yes / no; None if it can't
+    be read."""
+    data = extract_json(text, expect=dict)
+    if isinstance(data, dict) and (verdict := _truthy(data.get("fits"))) is not None:
+        return verdict
+    words = re.findall(r"[a-z]+", text.lower())
+    return _truthy(words[0]) if len(words) == 1 else None
+
+
+_RETRY_NOTE = (
+    "Your previous answer could not be read. Answer with exactly one of these and nothing "
+    'else: {"fits": true} or {"fits": false}.\n\n'
+)
 
 
 def pick_tracks(
@@ -367,10 +412,16 @@ def pick_tracks(
     question: str,
     candidates: dict[int, list[tuple[int, Box]]],
     frame_of: Callable[[int], np.ndarray | None],
-) -> set[int] | None:
-    """The track ids the question is about. `candidates`: track id -> (keyframe, box) sightings;
-    `frame_of(keyframe)` gives that keyframe's picture. None when an answer can't be used (no
-    track is then shown, ADR 0042)."""
+    concurrency: int = 1,
+) -> set[int]:
+    """The track ids that fit the question, one call per track (`concurrency` at a time).
+    `candidates`: track id -> (keyframe, box) sightings; `frame_of(keyframe)` gives that
+    keyframe's picture.
+
+    An unreadable answer is asked again once; still unreadable, that track is left out (one odd
+    answer never hides the others). A VLM error (unreachable, quota used up, request refused)
+    is raised: the marking fails with that reason and is tried again, instead of being stored
+    as marks that show nothing."""
     crops: list[tuple[int, list[np.ndarray]]] = []
     for track_id, sightings in candidates.items():
         views = []
@@ -382,21 +433,33 @@ def pick_tracks(
             crops.append((track_id, views))
     if not crops:
         return set()
-    picked: set[int] = set()
-    for start in range(0, len(crops), PICK_BATCH):
-        batch = crops[start : start + PICK_BATCH]
-        images = [candidate_image(views, k) for k, (_, views) in enumerate(batch, 1)]
-        prompt = pick_prompt(question, len(batch), any(len(v) > 1 for _, v in batch))
-        try:
-            reply = vlm.complete(
-                images, prompt, max_tokens=PICK_MAX_TOKENS, image_max_side=_CROP_SIDE * 2
-            )
-        except Exception as error:  # noqa: BLE001 - any failure: the pick failed
-            log.warning("picking tracks failed: %s", error)
-            return None
-        numbers = parse_pick(reply.text, len(batch))
-        if numbers is None:
-            log.warning("unreadable pick answer: %r", reply.text[:200])
-            return None
-        picked.update(batch[k - 1][0] for k in numbers)
-    return picked
+    refused: list[VLMError] = []
+
+    def judge(item: tuple[int, list[np.ndarray]]) -> bool:
+        track_id, views = item
+        prompt = fits_prompt(question, len(views))
+        for attempt in (1, 2):
+            if refused:  # another call was refused: the rest would be too
+                return False
+            try:
+                reply = vlm.complete(
+                    [candidate_image(views)],
+                    prompt if attempt == 1 else _RETRY_NOTE + prompt,
+                    max_tokens=PICK_MAX_TOKENS,
+                    image_max_side=_CROP_SIDE * PICK_VIEWS,
+                )
+            except VLMError as error:
+                log.warning("picking track %d failed: %s", track_id, error)
+                refused.append(error)
+                return False
+            verdict = parse_fits(reply.text)
+            if verdict is not None:
+                return verdict
+            log.warning("unreadable pick answer for track %d: %r", track_id, reply.text[:200])
+        return False
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        verdicts = list(pool.map(judge, crops))
+    if refused:
+        raise refused[0]
+    return {track_id for (track_id, _), fits in zip(crops, verdicts, strict=True) if fits}

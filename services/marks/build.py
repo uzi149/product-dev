@@ -7,10 +7,12 @@ person walking across a segment boundary stays one track. A gap ends every track
 1. Keyframes about every `marks_keyframe_seconds`, further apart when the clip would need more
    than `marks_max_keyframes`; read forward by timestamp (no seeking).
 2. Each keyframe is grounded by the VLM, `marks_concurrency` at a time. A failed keyframe is
-   skipped (the tracks bridge it); when every one fails the clip fails.
+   skipped (the tracks bridge it); when every one fails the clip fails. A refusal (quota used
+   up, request rejected) stops the grounding: the other keyframes would be refused too.
 3. Each run is read once more, frame by frame, for the tracker and the optical flow.
-4. One call per batch of tracks picks the ones the question is about; only those are shown
-   (ADR 0042), so a single track is checked too.
+4. One call per track, `marks_concurrency` at a time, asks whether it fits the question; only
+   those are shown (ADR 0042), so a single track is checked too. The person holding a picked object (a phone in
+   their hand) is picked with it (ADR 0043).
 """
 
 import logging
@@ -26,7 +28,12 @@ import numpy as np
 from shared.config import Settings
 from shared.model_adapters.grounding import Detection, ground, pick_tracks
 from shared.model_adapters.images import resize_max_side
-from shared.model_adapters.vlm import VisionLanguageModel, VLMError
+from shared.model_adapters.vlm import (
+    VisionLanguageModel,
+    VLMError,
+    VLMQuotaExhausted,
+    VLMRequestRejected,
+)
 from shared.schemas.entities import entity_class
 from shared.schemas.query import PlaybackManifest, VideoPart
 from shared.video.frames import frame_rate, frames_between
@@ -127,6 +134,8 @@ def build_marks(
     errors: list[Exception] = []
 
     def grounded(keyframe: _Keyframe) -> list[Detection] | None:
+        if any(isinstance(e, (VLMQuotaExhausted, VLMRequestRejected)) for e in errors):
+            return None
         try:
             return ground(vlm, keyframe.image, labels, image_max_side=settings.marks_image_max_side,
                           bbox_format=settings.vlm_bbox_format)  # fmt: skip
@@ -139,6 +148,10 @@ def build_marks(
         for keyframe, found in zip(keyframes, pool.map(grounded, keyframes), strict=True):
             keyframe.detections = found
     answered = sum(1 for k in keyframes if k.detections is not None)
+    refusal = next((e for e in errors if isinstance(e, (VLMQuotaExhausted, VLMRequestRejected))),
+                   None)  # fmt: skip
+    if refusal is not None:
+        raise refusal  # part of the clip unmarked: tried again later, not stored as done
     if answered == 0:
         raise errors[-1] if errors else MarksError("no keyframe could be grounded")
 
@@ -161,14 +174,57 @@ def build_marks(
     pick_status = "none"
     if tracks:
         candidates = {t["id"]: sightings.get(t["id"], []) for t in tracks}
-        picked = pick_tracks(vlm, question, candidates, images.get)
-        if picked is None:
-            pick_status = "failed"
-        else:
-            pick_status = "done"
-            for track in tracks:
-                track["picked"] = track["id"] in picked
+        # A VLM error here fails the marking with its reason (ADR 0043).
+        picked = pick_tracks(vlm, question, candidates, images.get, settings.marks_concurrency)
+        pick_status = "done"
+        picked |= holders(tracks, sightings, picked)
+        for track in tracks:
+            track["picked"] = track["id"] in picked
     return Built(tracks, pick_status, len(keyframes), answered)
+
+
+# A picked object counts as held by a person when it is this much inside their box...
+HELD_INSIDE = 0.8
+# ...on at least this share of the keyframes where both are seen.
+HELD_SHARE = 0.5
+
+
+def _inside(inner: tuple, outer: tuple) -> float:
+    """The share of `inner` that lies inside `outer` (0-1 boxes)."""
+    ix1, iy1 = max(inner[0], outer[0]), max(inner[1], outer[1])
+    ix2, iy2 = min(inner[2], outer[2]), min(inner[3], outer[3])
+    area = (inner[2] - inner[0]) * (inner[3] - inner[1])
+    return max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1) / area if area > 0 else 0.0
+
+
+def holders(tracks: list[dict], sightings: dict[int, list], picked: set[int]) -> set[int]:
+    """The people holding a picked object (ADR 0043). The pick judges each crop on its own and
+    can take the phone in a hand but not the person using it; a picked object without the person
+    holding it says only half of what happened. For each picked object that isn't a person: the
+    one person it is inside of on most keyframes they share (at least HELD_SHARE of them, and
+    the tighter box when tied), so a bystander whose box only overlaps once is not taken."""
+    people = [t["id"] for t in tracks if t.get("kind") == "person"]
+    found: set[int] = set()
+    for track in tracks:
+        if track["id"] not in picked or track.get("kind") == "person":
+            continue
+        seen = dict(sightings.get(track["id"], []))
+        best: tuple[float, float, int] | None = None
+        for person in people:
+            boxes = dict(sightings.get(person, []))
+            shared = [f for f in seen if f in boxes]
+            if not shared:
+                continue
+            held = sum(_inside(seen[f], boxes[f]) >= HELD_INSIDE for f in shared) / len(shared)
+            if held < HELD_SHARE:
+                continue
+            area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in (boxes[f] for f in shared))
+            key = (held, -area / len(shared), person)
+            if best is None or key > best:
+                best = key
+        if best is not None:
+            found.add(best[2])
+    return found
 
 
 def _track_run(
